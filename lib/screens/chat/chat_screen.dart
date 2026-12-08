@@ -7,11 +7,17 @@ class ChatScreen extends StatefulWidget {
   const ChatScreen({super.key, required this.workerName});
 
   @override
-  _ChatScreenState createState() => _ChatScreenState();
+  State<ChatScreen> createState() => _ChatScreenState();
 }
 
 class _ChatScreenState extends State<ChatScreen> {
   final TextEditingController _messageController = TextEditingController();
+
+  @override
+  void dispose() {
+    _messageController.dispose();
+    super.dispose();
+  }
   final List<Map<String, dynamic>> _messages = [
     {
       'text': 'Hello! How can I help you today?',

@@ -1,26 +1,35 @@
 from fastapi import FastAPI
-from .database import engine, Base
-from .routers import auth, workers, requirements
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.httpsredirect import HTTPSRedirectMiddleware
 
-# Create database tables
-Base.metadata.create_all(bind=engine)
+from .config import settings
+from .database import init_db
+from .routers import auth, dev, requirements, workers
 
-app = FastAPI(title="VillageConnect API", description="Python Backend for Local Worker & Service Finder")
+init_db()
 
-# Configure CORS
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+app = FastAPI(
+    title="VillageConnect API",
+    description="Secure Authentication & Local Worker Finder API",
 )
 
-# Include Routers
+if settings.https_only:
+    app.add_middleware(HTTPSRedirectMiddleware)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.allowed_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
+)
+
 app.include_router(auth.router)
 app.include_router(workers.router)
 app.include_router(requirements.router)
+if not settings.is_production:
+    app.include_router(dev.router)
+
 
 @app.get("/")
 def read_root():

@@ -10,7 +10,7 @@ class ServiceRequestScreen extends StatefulWidget {
   const ServiceRequestScreen({super.key, required this.worker});
 
   @override
-  _ServiceRequestScreenState createState() => _ServiceRequestScreenState();
+  State<ServiceRequestScreen> createState() => _ServiceRequestScreenState();
 }
 
 class _ServiceRequestScreenState extends State<ServiceRequestScreen> {
@@ -20,9 +20,17 @@ class _ServiceRequestScreenState extends State<ServiceRequestScreen> {
   String selectedTime = '10:00 AM';
   bool isLoading = false;
 
+  @override
+  void dispose() {
+    addressController.dispose();
+    problemController.dispose();
+    super.dispose();
+  }
+
   void handleRequest() {
     setState(() => isLoading = true);
     Future.delayed(const Duration(seconds: 2), () {
+      if (!mounted) return;
       setState(() => isLoading = false);
       showDialog(
         context: context,
@@ -76,18 +84,22 @@ class _ServiceRequestScreenState extends State<ServiceRequestScreen> {
                   CircleAvatar(
                       backgroundImage: NetworkImage(widget.worker.imageUrl)),
                   const SizedBox(width: 12),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(widget.worker.name,
-                          style: const TextStyle(
-                              fontWeight: FontWeight.bold, fontSize: 16)),
-                      Text(widget.worker.profession,
-                          style:
-                              const TextStyle(color: AppColors.primaryColor)),
-                    ],
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(widget.worker.name,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                fontWeight: FontWeight.bold, fontSize: 16)),
+                        Text(widget.worker.profession,
+                            overflow: TextOverflow.ellipsis,
+                            style:
+                                const TextStyle(color: AppColors.primaryColor)),
+                      ],
+                    ),
                   ),
-                  const Spacer(),
+                  const SizedBox(width: 8),
                   Text('₹${widget.worker.startingPrice}',
                       style: const TextStyle(
                           fontWeight: FontWeight.bold, fontSize: 16)),
@@ -116,7 +128,11 @@ class _ServiceRequestScreenState extends State<ServiceRequestScreen> {
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(selectedDate),
+                            Flexible(
+                              child: Text(selectedDate,
+                                  overflow: TextOverflow.ellipsis),
+                            ),
+                            const SizedBox(width: 4),
                             const Icon(Icons.calendar_today,
                                 size: 16, color: Colors.grey),
                           ],
@@ -142,7 +158,11 @@ class _ServiceRequestScreenState extends State<ServiceRequestScreen> {
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(selectedTime),
+                            Flexible(
+                              child: Text(selectedTime,
+                                  overflow: TextOverflow.ellipsis),
+                            ),
+                            const SizedBox(width: 4),
                             const Icon(Icons.access_time,
                                 size: 16, color: Colors.grey),
                           ],

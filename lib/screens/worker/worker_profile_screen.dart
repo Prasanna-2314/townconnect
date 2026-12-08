@@ -41,9 +41,12 @@ class WorkerProfileScreen extends StatelessWidget {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Text(worker.name,
-                          style: const TextStyle(
-                              fontSize: 24, fontWeight: FontWeight.bold)),
+                      Flexible(
+                        child: Text(worker.name,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                                fontSize: 24, fontWeight: FontWeight.bold)),
+                      ),
                       const SizedBox(width: 8),
                       const Icon(Icons.verified, color: Colors.blue, size: 20),
                     ],
@@ -198,9 +201,18 @@ class _DetailRow extends StatelessWidget {
       children: [
         Icon(icon, color: Colors.grey, size: 20),
         const SizedBox(width: 12),
-        Text(title, style: const TextStyle(color: Colors.grey)),
-        const Spacer(),
-        Text(value, style: const TextStyle(fontWeight: FontWeight.bold)),
+        Expanded(
+          child: Text(title,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Colors.grey)),
+        ),
+        const SizedBox(width: 8),
+        Flexible(
+          child: Text(value,
+              textAlign: TextAlign.end,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontWeight: FontWeight.bold)),
+        ),
       ],
     );
   }
@@ -234,7 +246,12 @@ class _ReviewCard extends StatelessWidget {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(name, style: const TextStyle(fontWeight: FontWeight.bold)),
+              Expanded(
+                child: Text(name,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontWeight: FontWeight.bold)),
+              ),
+              const SizedBox(width: 8),
               Text(date,
                   style: const TextStyle(color: Colors.grey, fontSize: 12)),
             ],

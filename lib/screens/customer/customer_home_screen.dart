@@ -1,14 +1,17 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:village_connect/providers/auth_provider.dart';
 import 'package:village_connect/screens/auth/login_screen.dart';
+import 'package:village_connect/widgets/auth_guard.dart';
 
-class CustomerHomeScreen extends StatefulWidget {
+class CustomerHomeScreen extends ConsumerStatefulWidget {
   const CustomerHomeScreen({super.key});
 
   @override
-  State<CustomerHomeScreen> createState() => _CustomerHomeScreenState();
+  ConsumerState<CustomerHomeScreen> createState() => _CustomerHomeScreenState();
 }
 
-class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
+class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
   int _selectedIndex = 0;
 
   void _onItemTapped(int index) {
@@ -17,8 +20,19 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     });
   }
 
+  Future<void> _handleLogout() async {
+    await ref.read(authProvider.notifier).logout();
+    if (!mounted) return;
+    Navigator.pushAndRemoveUntil(
+      context,
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+      (route) => false,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final userName = ref.watch(authProvider).user?.name ?? 'Neighbor';
     const Color primaryColor = Color(0xFF004A36);
     const Color primaryContainer = Color(0xFF18634B);
     const Color secondaryContainer = Color(0xFFBCEBC0);
@@ -28,7 +42,8 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
     const Color onSurfaceVariant = Color(0xFF3F4944);
     const Color outlineVariant = Color(0xFFBFC9C2);
 
-    return Scaffold(
+    return AuthGuard(
+      child: Scaffold(
       backgroundColor: backgroundColor,
       appBar: AppBar(
         backgroundColor: surfaceContainerLowest,
@@ -38,12 +53,15 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
           children: [
             Icon(Icons.location_on, color: primaryColor),
             SizedBox(width: 4),
-            Text(
-              'Maplewood Community',
-              style: TextStyle(
-                color: Colors.black87,
-                fontWeight: FontWeight.bold,
-                fontSize: 16,
+            Flexible(
+              child: Text(
+                'Maplewood Community',
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: Colors.black87,
+                  fontWeight: FontWeight.bold,
+                  fontSize: 16,
+                ),
               ),
             ),
             Icon(Icons.expand_more, color: onSurfaceVariant),
@@ -56,21 +74,20 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
             ),
             onPressed: () {},
           ),
+          IconButton(
+            tooltip: 'Log out',
+            icon: const Icon(Icons.logout, color: Colors.redAccent),
+            onPressed: _handleLogout,
+          ),
           Padding(
             padding: const EdgeInsets.only(right: 16.0),
             child: GestureDetector(
-              onTap: () {
-                // Logout logic for demo
-                Navigator.pushReplacement(
-                  context,
-                  MaterialPageRoute(builder: (context) => const LoginScreen()),
-                );
-              },
+              onTap: _handleLogout,
               child: const CircleAvatar(
                 radius: 16,
                 backgroundImage: NetworkImage(
                   'https://i.pravatar.cc/150?img=5',
-                ), // placeholder
+                ),
               ),
             ),
           ),
@@ -82,13 +99,17 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             // Greeting
-            const Row(
+            Row(
               children: [
-                Text(
-                  'Good morning, Sarah',
-                  style: TextStyle(fontSize: 24, fontWeight: FontWeight.bold),
+                Flexible(
+                  child: Text(
+                    'Good morning, $userName',
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        fontSize: 24, fontWeight: FontWeight.bold),
+                  ),
                 ),
-                Text(' 👋', style: TextStyle(fontSize: 24)),
+                const Text(' 👋', style: TextStyle(fontSize: 24)),
               ],
             ),
             const SizedBox(height: 4),
@@ -204,18 +225,23 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Row(
-                  children: [
-                    Text(
-                      'Active Requests',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
+                const Expanded(
+                  child: Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          'Active Requests',
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 18,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
                       ),
-                    ),
-                    SizedBox(width: 8),
-                    Icon(Icons.circle, size: 10, color: primaryContainer),
-                  ],
+                      SizedBox(width: 8),
+                      Icon(Icons.circle, size: 10, color: primaryContainer),
+                    ],
+                  ),
                 ),
                 TextButton(
                   onPressed: () {},
@@ -251,54 +277,61 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 8,
-                              vertical: 4,
-                            ),
-                            decoration: BoxDecoration(
-                              color: secondaryContainer,
-                              borderRadius: BorderRadius.circular(12),
-                            ),
-                            child: const Row(
-                              children: [
-                                Icon(
-                                  Icons.circle,
-                                  size: 8,
-                                  color: primaryContainer,
-                                ),
-                                SizedBox(width: 4),
-                                Text(
-                                  'En Route • Arriving in 15 min',
-                                  style: TextStyle(
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.bold,
-                                    color: onSecondaryContainer,
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 4,
+                              ),
+                              decoration: BoxDecoration(
+                                color: secondaryContainer,
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: const Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    Icons.circle,
+                                    size: 8,
+                                    color: primaryContainer,
                                   ),
-                                ),
-                              ],
+                                  SizedBox(width: 4),
+                                  Flexible(
+                                    child: Text(
+                                      'En Route • Arriving in 15 min',
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.bold,
+                                        color: onSecondaryContainer,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 8),
-                          const Text(
-                            'Kitchen Sink Leak Repair',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.bold,
+                            const SizedBox(height: 8),
+                            const Text(
+                              'Kitchen Sink Leak Repair',
+                              style: TextStyle(
+                                fontSize: 16,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
-                          ),
-                          const Text(
-                            'Scheduled for today, 10:30 AM',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: onSurfaceVariant,
+                            const Text(
+                              'Scheduled for today, 10:30 AM',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: onSurfaceVariant,
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
+                      const SizedBox(width: 8),
                       Container(
                         padding: const EdgeInsets.all(8),
                         decoration: BoxDecoration(
@@ -313,78 +346,94 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                     ],
                   ),
                   const Divider(height: 24),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Row(
-                        children: [
-                          CircleAvatar(
-                            radius: 20,
-                            backgroundImage: NetworkImage(
-                              'https://i.pravatar.cc/150?img=11',
-                            ),
-                          ),
-                          SizedBox(width: 12),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text(
-                                'Marcus Vance',
-                                style: TextStyle(fontWeight: FontWeight.bold),
+                  SizedBox(
+                    width: double.infinity,
+                    child: Wrap(
+                      alignment: WrapAlignment.spaceBetween,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 8,
+                      runSpacing: 12,
+                      children: [
+                        const Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            CircleAvatar(
+                              radius: 20,
+                              backgroundImage: NetworkImage(
+                                'https://i.pravatar.cc/150?img=11',
                               ),
-                              Row(
+                            ),
+                            SizedBox(width: 12),
+                            Flexible(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Icon(
-                                    Icons.star,
-                                    size: 14,
-                                    color: Colors.orange,
-                                  ),
                                   Text(
-                                    '4.9',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.bold,
-                                    ),
+                                    'Marcus Vance',
+                                    overflow: TextOverflow.ellipsis,
+                                    style:
+                                        TextStyle(fontWeight: FontWeight.bold),
                                   ),
-                                  SizedBox(width: 4),
-                                  Text(
-                                    '(124 neighbor reviews)',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: onSurfaceVariant,
-                                    ),
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.star,
+                                        size: 14,
+                                        color: Colors.orange,
+                                      ),
+                                      Text(
+                                        '4.9',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                      SizedBox(width: 4),
+                                      Flexible(
+                                        child: Text(
+                                          '(124 neighbor reviews)',
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ),
                                 ],
                               ),
-                            ],
-                          ),
-                        ],
-                      ),
-                      Row(
-                        children: [
-                          IconButton(
-                            onPressed: () {},
-                            icon: const Icon(Icons.call, color: primaryColor),
-                            style: IconButton.styleFrom(
-                              backgroundColor: const Color(0xFFE7EEFF),
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          ElevatedButton.icon(
-                            onPressed: () {},
-                            icon: const Icon(Icons.near_me, size: 16),
-                            label: const Text('Track'),
-                            style: ElevatedButton.styleFrom(
-                              backgroundColor: primaryContainer,
-                              foregroundColor: Colors.white,
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(12),
+                          ],
+                        ),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              onPressed: () {},
+                              icon: const Icon(Icons.call, color: primaryColor),
+                              style: IconButton.styleFrom(
+                                backgroundColor: const Color(0xFFE7EEFF),
                               ),
                             ),
-                          ),
-                        ],
-                      ),
-                    ],
+                            const SizedBox(width: 8),
+                            ElevatedButton.icon(
+                              onPressed: () {},
+                              icon: const Icon(Icons.near_me, size: 16),
+                              label: const Text('Track'),
+                              style: ElevatedButton.styleFrom(
+                                backgroundColor: primaryContainer,
+                                foregroundColor: Colors.white,
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
                 ],
               ),
@@ -395,9 +444,12 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Text(
-                  'Categories',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                const Expanded(
+                  child: Text(
+                    'Categories',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
                 ),
                 TextButton(
                   onPressed: () {},
@@ -413,6 +465,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
             ),
             GridView.count(
               crossAxisCount: 4,
+              childAspectRatio: 0.85,
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
               children: [
@@ -464,21 +517,23 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                const Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Top Vouched by Neighbors',
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.bold,
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Top Vouched by Neighbors',
+                        style: TextStyle(
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
                       ),
-                    ),
-                    Text(
-                      'Recommended directly on local street chats',
-                      style: TextStyle(fontSize: 12, color: onSurfaceVariant),
-                    ),
-                  ],
+                      Text(
+                        'Recommended directly on local street chats',
+                        style: TextStyle(fontSize: 12, color: onSurfaceVariant),
+                      ),
+                    ],
+                  ),
                 ),
                 TextButton(
                   onPressed: () {},
@@ -593,6 +648,7 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
           ),
         ],
       ),
+    ),
     );
   }
 
@@ -610,7 +666,14 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
           child: Icon(icon, color: const Color(0xFF18634B)),
         ),
         const SizedBox(height: 4),
-        Text(label, style: const TextStyle(fontSize: 12)),
+        Flexible(
+          child: Text(
+            label,
+            textAlign: TextAlign.center,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 12),
+          ),
+        ),
       ],
     );
   }
@@ -680,12 +743,15 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
                             color: Color(0xFF416C4A),
                           ),
                           SizedBox(width: 4),
-                          Text(
-                            'Vouched by neighbors',
-                            style: TextStyle(
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
-                              color: Color(0xFF416C4A),
+                          Flexible(
+                            child: Text(
+                              'Vouched by neighbors',
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                                color: Color(0xFF416C4A),
+                              ),
                             ),
                           ),
                         ],
@@ -716,65 +782,73 @@ class _CustomerHomeScreenState extends State<CustomerHomeScreen> {
             ],
           ),
           const Divider(height: 24),
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Est. Rate',
-                    style: TextStyle(fontSize: 12, color: Color(0xFF3F4944)),
-                  ),
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: [
-                      Text(
-                        '\$$rate',
-                        style: const TextStyle(
-                          fontWeight: FontWeight.bold,
-                          fontSize: 18,
+          SizedBox(
+            width: double.infinity,
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Est. Rate',
+                      style: TextStyle(fontSize: 12, color: Color(0xFF3F4944)),
+                    ),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        Text(
+                          '\$$rate',
+                          style: const TextStyle(
+                            fontWeight: FontWeight.bold,
+                            fontSize: 18,
+                          ),
+                        ),
+                        const Text(
+                          '/hr',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Color(0xFF3F4944),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    TextButton(
+                      onPressed: () {},
+                      style: TextButton.styleFrom(
+                        backgroundColor: const Color(0xFFE7EEFF),
+                        foregroundColor: const Color(0xFF004A36),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
                         ),
                       ),
-                      const Text(
-                        '/hr',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: Color(0xFF3F4944),
+                      child: const Text('Profile'),
+                    ),
+                    const SizedBox(width: 8),
+                    ElevatedButton(
+                      onPressed: () {},
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF18634B),
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
                         ),
                       ),
-                    ],
-                  ),
-                ],
-              ),
-              Row(
-                children: [
-                  TextButton(
-                    onPressed: () {},
-                    style: TextButton.styleFrom(
-                      backgroundColor: const Color(0xFFE7EEFF),
-                      foregroundColor: const Color(0xFF004A36),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
+                      child: const Text('Book'),
                     ),
-                    child: const Text('Profile'),
-                  ),
-                  const SizedBox(width: 8),
-                  ElevatedButton(
-                    onPressed: () {},
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: const Color(0xFF18634B),
-                      foregroundColor: Colors.white,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                    ),
-                    child: const Text('Book'),
-                  ),
-                ],
-              ),
-            ],
+                  ],
+                ),
+              ],
+            ),
           ),
         ],
       ),

@@ -7,7 +7,7 @@ class PostRequirementScreen extends StatefulWidget {
   const PostRequirementScreen({super.key});
 
   @override
-  _PostRequirementScreenState createState() => _PostRequirementScreenState();
+  State<PostRequirementScreen> createState() => _PostRequirementScreenState();
 }
 
 class _PostRequirementScreenState extends State<PostRequirementScreen> {
@@ -18,9 +18,17 @@ class _PostRequirementScreenState extends State<PostRequirementScreen> {
   String selectedTime = '10:00 AM';
   bool isLoading = false;
 
+  @override
+  void dispose() {
+    problemController.dispose();
+    budgetController.dispose();
+    super.dispose();
+  }
+
   void handlePostRequirement() {
     setState(() => isLoading = true);
     Future.delayed(const Duration(seconds: 2), () {
+      if (!mounted) return;
       setState(() => isLoading = false);
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -137,7 +145,11 @@ class _PostRequirementScreenState extends State<PostRequirementScreen> {
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(selectedDate),
+                            Flexible(
+                              child: Text(selectedDate,
+                                  overflow: TextOverflow.ellipsis),
+                            ),
+                            const SizedBox(width: 4),
                             const Icon(Icons.calendar_today,
                                 size: 16, color: Colors.grey),
                           ],
@@ -164,7 +176,11 @@ class _PostRequirementScreenState extends State<PostRequirementScreen> {
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
-                            Text(selectedTime),
+                            Flexible(
+                              child: Text(selectedTime,
+                                  overflow: TextOverflow.ellipsis),
+                            ),
+                            const SizedBox(width: 4),
                             const Icon(Icons.access_time,
                                 size: 16, color: Colors.grey),
                           ],

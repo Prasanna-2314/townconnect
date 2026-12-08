@@ -7,7 +7,11 @@ class CustomTextField extends StatelessWidget {
   final bool isPassword;
   final TextInputType keyboardType;
   final IconData? prefixIcon;
+  final Widget? suffixIcon;
   final int maxLines;
+  final String? Function(String?)? validator;
+  final ValueChanged<String>? onChanged;
+  final TextInputAction? textInputAction;
 
   const CustomTextField({
     super.key,
@@ -17,7 +21,11 @@ class CustomTextField extends StatelessWidget {
     this.isPassword = false,
     this.keyboardType = TextInputType.text,
     this.prefixIcon,
+    this.suffixIcon,
     this.maxLines = 1,
+    this.validator,
+    this.onChanged,
+    this.textInputAction,
   });
 
   @override
@@ -36,16 +44,19 @@ class CustomTextField extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 8),
-          TextField(
+          TextFormField(
             controller: controller,
             obscureText: isPassword,
             keyboardType: keyboardType,
             maxLines: maxLines,
+            validator: validator,
+            onChanged: onChanged,
+            textInputAction: textInputAction,
             decoration: InputDecoration(
               hintText: hint,
-              prefixIcon: prefixIcon != null
-                  ? Icon(prefixIcon, color: Colors.grey)
-                  : null,
+              prefixIcon:
+                  prefixIcon != null ? Icon(prefixIcon, color: Colors.grey) : null,
+              suffixIcon: suffixIcon,
             ),
           ),
         ],

@@ -40,11 +40,15 @@ class WorkerCard extends StatelessWidget {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        worker.name,
-                        style: const TextStyle(
-                            fontSize: 18, fontWeight: FontWeight.bold),
+                      Expanded(
+                        child: Text(
+                          worker.name,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              fontSize: 18, fontWeight: FontWeight.bold),
+                        ),
                       ),
+                      const SizedBox(width: 8),
                       Container(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 8, vertical: 4),
@@ -92,15 +96,20 @@ class WorkerCard extends StatelessWidget {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Row(
-                        children: [
-                          const Icon(Icons.location_on,
-                              color: Colors.grey, size: 16),
-                          const SizedBox(width: 4),
-                          Text('${worker.distance} km away',
-                              style: const TextStyle(
-                                  color: Colors.grey, fontSize: 12)),
-                        ],
+                      Expanded(
+                        child: Row(
+                          children: [
+                            const Icon(Icons.location_on,
+                                color: Colors.grey, size: 16),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text('${worker.distance} km away',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                      color: Colors.grey, fontSize: 12)),
+                            ),
+                          ],
+                        ),
                       ),
                       Text('₹${worker.startingPrice}',
                           style: const TextStyle(

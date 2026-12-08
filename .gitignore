@@ -1,4 +1,6 @@
 # Miscellaneous
+.env
+*.db
 *.class
 *.log
 *.pyc

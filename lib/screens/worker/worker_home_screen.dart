@@ -1,14 +1,17 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:village_connect/providers/auth_provider.dart';
 import 'package:village_connect/screens/auth/login_screen.dart';
+import 'package:village_connect/widgets/auth_guard.dart';
 
-class WorkerHomeScreen extends StatefulWidget {
+class WorkerHomeScreen extends ConsumerStatefulWidget {
   const WorkerHomeScreen({super.key});
 
   @override
-  State<WorkerHomeScreen> createState() => _WorkerHomeScreenState();
+  ConsumerState<WorkerHomeScreen> createState() => _WorkerHomeScreenState();
 }
 
-class _WorkerHomeScreenState extends State<WorkerHomeScreen> {
+class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
   int _selectedIndex = 0;
   bool _isAvailable = true;
 
@@ -18,8 +21,19 @@ class _WorkerHomeScreenState extends State<WorkerHomeScreen> {
     });
   }
 
+  Future<void> _handleLogout() async {
+    await ref.read(authProvider.notifier).logout();
+    if (!mounted) return;
+    Navigator.pushAndRemoveUntil(
+      context,
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+      (route) => false,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    final userName = ref.watch(authProvider).user?.name ?? 'Pro Worker';
     const Color primaryColor = Color(0xFF004A36);
     const Color primaryContainer = Color(0xFF18634B);
     const Color secondaryContainer = Color(0xFFBCEBC0);
@@ -28,7 +42,8 @@ class _WorkerHomeScreenState extends State<WorkerHomeScreen> {
     const Color onSurfaceVariant = Color(0xFF3F4944);
     const Color outlineVariant = Color(0xFFBFC9C2);
 
-    return Scaffold(
+    return AuthGuard(
+      child: Scaffold(
       backgroundColor: backgroundColor,
       appBar: AppBar(
         backgroundColor: surfaceContainerLowest,
@@ -59,28 +74,34 @@ class _WorkerHomeScreenState extends State<WorkerHomeScreen> {
               ],
             ),
             const SizedBox(width: 12),
-            Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Village Connect Pro',
-                  style: TextStyle(
-                      color: primaryColor,
-                      fontWeight: FontWeight.bold,
-                      fontSize: 16),
-                ),
-                Row(
-                  children: [
-                    const Icon(Icons.circle, size: 6, color: Color(0xFF3D6846)),
-                    const SizedBox(width: 4),
-                    Text(
-                      'Marcus Vance • Oak Park',
-                      style:
-                          TextStyle(fontSize: 12, color: Colors.grey.shade600),
-                    ),
-                  ],
-                )
-              ],
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Village Connect Pro',
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                        color: primaryColor,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 16),
+                  ),
+                  Row(
+                    children: [
+                      const Icon(Icons.circle, size: 6, color: Color(0xFF3D6846)),
+                      const SizedBox(width: 4),
+                      Flexible(
+                        child: Text(
+                          '$userName • Oak Park',
+                          overflow: TextOverflow.ellipsis,
+                          style:
+                              TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                        ),
+                      ),
+                    ],
+                  )
+                ],
+              ),
             )
           ],
         ),
@@ -89,16 +110,27 @@ class _WorkerHomeScreenState extends State<WorkerHomeScreen> {
             margin: const EdgeInsets.symmetric(vertical: 12),
             padding: const EdgeInsets.symmetric(horizontal: 8),
             decoration: BoxDecoration(
-              color: secondaryContainer.withValues(alpha: 0.5),
+              color: _isAvailable
+                  ? secondaryContainer.withValues(alpha: 0.5)
+                  : Colors.grey.withValues(alpha: 0.2),
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: Colors.green.shade200),
+              border: Border.all(
+                  color: _isAvailable
+                      ? Colors.green.shade200
+                      : Colors.grey.shade400),
             ),
-            child: const Row(
+            child: Row(
               children: [
-                Icon(Icons.circle, size: 8, color: primaryContainer),
-                SizedBox(width: 4),
-                Text('Available',
-                    style: TextStyle(fontSize: 12, color: Color(0xFF254F30))),
+                Icon(Icons.circle,
+                    size: 8,
+                    color: _isAvailable ? primaryContainer : Colors.grey),
+                const SizedBox(width: 4),
+                Text(_isAvailable ? 'Available' : 'Offline',
+                    style: TextStyle(
+                        fontSize: 12,
+                        color: _isAvailable
+                            ? const Color(0xFF254F30)
+                            : Colors.grey.shade700)),
               ],
             ),
           ),
@@ -108,13 +140,9 @@ class _WorkerHomeScreenState extends State<WorkerHomeScreen> {
             onPressed: () {},
           ),
           IconButton(
+            tooltip: 'Log out',
             icon: const Icon(Icons.logout, color: Colors.redAccent),
-            onPressed: () {
-              Navigator.pushReplacement(
-                context,
-                MaterialPageRoute(builder: (context) => const LoginScreen()),
-              );
-            },
+            onPressed: _handleLogout,
           )
         ],
       ),
@@ -180,17 +208,23 @@ class _WorkerHomeScreenState extends State<WorkerHomeScreen> {
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Row(
-                    children: [
-                      Icon(Icons.speed, color: Color(0xFFAAF1D2)),
-                      const SizedBox(width: 8),
-                      const Text('Today: 2 active • \$240 earned',
-                          style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 13,
-                              fontWeight: FontWeight.bold)),
-                    ],
+                  const Expanded(
+                    child: Row(
+                      children: [
+                        Icon(Icons.speed, color: Color(0xFFAAF1D2)),
+                        SizedBox(width: 8),
+                        Flexible(
+                          child: Text('Today: 2 active • \$240 earned',
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.bold)),
+                        ),
+                      ],
+                    ),
                   ),
+                  const SizedBox(width: 8),
                   Container(
                     padding:
                         const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -250,11 +284,14 @@ class _WorkerHomeScreenState extends State<WorkerHomeScreen> {
                             Icon(Icons.star,
                                 size: 16, color: Color(0xFF864700)),
                             SizedBox(width: 8),
-                            Text('Top Rated Local Pro',
-                                style: TextStyle(
-                                    fontSize: 10,
-                                    color: Color(0xFF3D6846),
-                                    fontWeight: FontWeight.bold)),
+                            Flexible(
+                              child: Text('Top Rated Local Pro',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                      fontSize: 10,
+                                      color: Color(0xFF3D6846),
+                                      fontWeight: FontWeight.bold)),
+                            ),
                           ],
                         ),
                         Text('86 neighborhood recommendations',
@@ -284,10 +321,14 @@ class _WorkerHomeScreenState extends State<WorkerHomeScreen> {
                   const Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text('Earnings Overview',
-                          style: TextStyle(
-                              color: onSurfaceVariant,
-                              fontWeight: FontWeight.bold)),
+                      Expanded(
+                        child: Text('Earnings Overview',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                color: onSurfaceVariant,
+                                fontWeight: FontWeight.bold)),
+                      ),
+                      SizedBox(width: 8),
                       Text('This Week',
                           style: TextStyle(
                               color: primaryColor,
@@ -308,9 +349,12 @@ class _WorkerHomeScreenState extends State<WorkerHomeScreen> {
                               color: primaryColor,
                               fontWeight: FontWeight.bold,
                               fontSize: 12)),
-                      Text(' • 14 jobs completed',
-                          style:
-                              TextStyle(color: onSurfaceVariant, fontSize: 12)),
+                      Flexible(
+                        child: Text(' • 14 jobs completed',
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                                color: onSurfaceVariant, fontSize: 12)),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 16),
@@ -354,9 +398,13 @@ class _WorkerHomeScreenState extends State<WorkerHomeScreen> {
             const Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Text('Active Job Now',
-                    style:
-                        TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                Expanded(
+                  child: Text('Active Job Now',
+                      overflow: TextOverflow.ellipsis,
+                      style:
+                          TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+                ),
+                SizedBox(width: 8),
                 Text('In Progress',
                     style: TextStyle(
                         color: primaryColor, fontWeight: FontWeight.bold)),
@@ -377,19 +425,23 @@ class _WorkerHomeScreenState extends State<WorkerHomeScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 8, vertical: 2),
-                        decoration: BoxDecoration(
-                            color:
-                                const Color(0xFFFFDCC3).withValues(alpha: 0.5),
-                            borderRadius: BorderRadius.circular(4)),
-                        child: const Text('Electrical Service',
-                            style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.bold,
-                                color: Color(0xFF864700))),
+                      Flexible(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 8, vertical: 2),
+                          decoration: BoxDecoration(
+                              color: const Color(0xFFFFDCC3)
+                                  .withValues(alpha: 0.5),
+                              borderRadius: BorderRadius.circular(4)),
+                          child: const Text('Electrical Service',
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                  color: Color(0xFF864700))),
+                        ),
                       ),
+                      const SizedBox(width: 8),
                       const Text('Starts 1:30 PM',
                           style: TextStyle(
                               fontWeight: FontWeight.bold,
@@ -425,10 +477,13 @@ class _WorkerHomeScreenState extends State<WorkerHomeScreen> {
                                 children: [
                                   Icon(Icons.location_on,
                                       size: 12, color: primaryColor),
-                                  Text('0.8 mi away • Elm Grove Ln',
-                                      style: TextStyle(
-                                          fontSize: 12,
-                                          color: onSurfaceVariant)),
+                                  Expanded(
+                                    child: Text('0.8 mi away • Elm Grove Ln',
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                            fontSize: 12,
+                                            color: onSurfaceVariant)),
+                                  ),
                                 ],
                               )
                             ],
@@ -444,15 +499,21 @@ class _WorkerHomeScreenState extends State<WorkerHomeScreen> {
                   const Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Row(
-                        children: [
-                          Icon(Icons.checklist, color: primaryColor, size: 16),
-                          SizedBox(width: 4),
-                          Text('Standard 10ft ceiling',
-                              style: TextStyle(
-                                  fontSize: 12, color: onSurfaceVariant)),
-                        ],
+                      Expanded(
+                        child: Row(
+                          children: [
+                            Icon(Icons.checklist, color: primaryColor, size: 16),
+                            SizedBox(width: 4),
+                            Flexible(
+                              child: Text('Standard 10ft ceiling',
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                      fontSize: 12, color: onSurfaceVariant)),
+                            ),
+                          ],
+                        ),
                       ),
+                      SizedBox(width: 8),
                       Text('\$115 Flat',
                           style: TextStyle(fontWeight: FontWeight.bold)),
                     ],
@@ -515,6 +576,7 @@ class _WorkerHomeScreenState extends State<WorkerHomeScreen> {
               icon: Icon(Icons.payments), label: 'Earnings'),
         ],
       ),
+    ),
     );
   }
 }
