@@ -1,5 +1,5 @@
 from datetime import datetime, timezone
-from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String
+from sqlalchemy import Boolean, Column, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import relationship
 from .database import Base
 
@@ -29,6 +29,7 @@ class User(Base):
     worker_profile = relationship("WorkerProfile", back_populates="user", uselist=False)
     otps = relationship("OTP", back_populates="user", cascade="all, delete-orphan")
     sessions = relationship("Session", back_populates="user", cascade="all, delete-orphan")
+    customer_bookings = relationship("Booking", back_populates="customer", cascade="all, delete-orphan")
 
 
 class OTP(Base):
@@ -37,8 +38,8 @@ class OTP(Base):
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     otp_hash = Column(String(128), nullable=False)
-    channel = Column(String(16), nullable=False, default="email")  # "email" | "sms"
-    purpose = Column(String(16), nullable=False, index=True)  # "signup" | "reset" | "reset_done"
+    channel = Column(String(16), nullable=False, default="email")
+    purpose = Column(String(16), nullable=False, index=True)
     expires_at = Column(DateTime(timezone=True), nullable=False)
     attempts = Column(Integer, nullable=False, default=0)
     used = Column(Boolean, nullable=False, default=False)
@@ -66,16 +67,84 @@ class WorkerProfile(Base):
     __tablename__ = "worker_profiles"
 
     id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey("users.id"), nullable=False)
-    profession = Column(String, index=True)
-    rating = Column(Float, default=0.0)
-    completed_jobs = Column(Integer, default=0)
-    starting_price = Column(Float, default=0.0)
-    is_available = Column(Boolean, default=True)
+    user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), unique=True, index=True, nullable=False)
+    profession = Column(String(80), index=True, nullable=False, default="")
+    bio = Column(Text, nullable=False, default="")
+    skills = Column(String(500), nullable=False, default="")
+    experience_years = Column(Integer, nullable=False, default=0)
+    service_area = Column(String(255), nullable=False, default="")
+    service_radius_km = Column(Integer, nullable=False, default=5)
+    languages = Column(String(255), nullable=False, default="")
+    rating = Column(Float, nullable=False, default=5.0)
+    completed_jobs = Column(Integer, nullable=False, default=0)
+    starting_price = Column(Float, nullable=False, default=0.0)
+    is_available = Column(Boolean, nullable=False, default=True)
+    phone_public = Column(String(32), nullable=True)
     location_lat = Column(Float, nullable=True)
     location_lng = Column(Float, nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
 
     user = relationship("User", back_populates="worker_profile")
+    bookings = relationship("Booking", back_populates="worker_profile", cascade="all, delete-orphan")
+
+
+class Booking(Base):
+    __tablename__ = "bookings"
+
+    id = Column(Integer, primary_key=True, index=True)
+    customer_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    worker_profile_id = Column(Integer, ForeignKey("worker_profiles.id", ondelete="CASCADE"), nullable=False, index=True)
+    service_type = Column(String(100), nullable=False)
+    description = Column(Text, nullable=False)
+    preferred_date = Column(String(64), nullable=False)
+    preferred_time = Column(String(64), nullable=False)
+    service_address = Column(String(255), nullable=True)
+    status = Column(String(32), nullable=False, default="Requested", index=True)
+    customer_lat = Column(Float, nullable=True)
+    customer_lng = Column(Float, nullable=True)
+    worker_lat = Column(Float, nullable=True)
+    worker_lng = Column(Float, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+    customer = relationship("User", back_populates="customer_bookings")
+    worker_profile = relationship("WorkerProfile", back_populates="bookings")
+
+
+class Conversation(Base):
+    __tablename__ = "conversations"
+    __table_args__ = (
+        UniqueConstraint("customer_id", "worker_user_id", name="uq_conversation_customer_worker"),
+    )
+
+    id = Column(Integer, primary_key=True, index=True)
+    customer_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    worker_user_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    booking_id = Column(Integer, ForeignKey("bookings.id", ondelete="SET NULL"), nullable=True, index=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    last_message_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, index=True)
+
+    customer = relationship("User", foreign_keys=[customer_id])
+    worker_user = relationship("User", foreign_keys=[worker_user_id])
+    booking = relationship("Booking")
+    messages = relationship("Message", back_populates="conversation", cascade="all, delete-orphan")
+
+
+class Message(Base):
+    __tablename__ = "messages"
+
+    id = Column(Integer, primary_key=True, index=True)
+    conversation_id = Column(Integer, ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, index=True)
+    sender_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    type = Column(String(16), nullable=False, default="text")
+    text = Column(Text, nullable=True)
+    audio_path = Column(String(255), nullable=True)
+    audio_duration_sec = Column(Integer, nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, index=True)
+    read_at = Column(DateTime(timezone=True), nullable=True)
+
+    conversation = relationship("Conversation", back_populates="messages")
+    sender = relationship("User", foreign_keys=[sender_id])
 
 
 class Requirement(Base):

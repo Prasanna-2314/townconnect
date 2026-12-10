@@ -4,7 +4,7 @@ from fastapi.middleware.httpsredirect import HTTPSRedirectMiddleware
 
 from .config import settings
 from .database import init_db
-from .routers import auth, dev, requirements, workers
+from .routers import auth, bookings, chat, dev, requirements, workers
 
 init_db()
 
@@ -20,12 +20,14 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.allowed_origins,
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
 
 app.include_router(auth.router)
 app.include_router(workers.router)
+app.include_router(bookings.router)
+app.include_router(chat.router)
 app.include_router(requirements.router)
 if not settings.is_production:
     app.include_router(dev.router)

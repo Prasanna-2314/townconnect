@@ -30,7 +30,24 @@ class WorkerCard extends StatelessWidget {
           children: [
             CircleAvatar(
               radius: 40,
-              backgroundImage: NetworkImage(worker.imageUrl),
+              backgroundColor: AppColors.primaryColor,
+              backgroundImage: worker.imageUrl.trim().isNotEmpty
+                  ? NetworkImage(worker.imageUrl)
+                  : null,
+              onBackgroundImageError:
+                  worker.imageUrl.trim().isNotEmpty ? (_, __) {} : null,
+              child: worker.imageUrl.trim().isEmpty
+                  ? Text(
+                      worker.name.isNotEmpty
+                          ? worker.name[0].toUpperCase()
+                          : 'W',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 24,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    )
+                  : null,
             ),
             const SizedBox(width: 16),
             Expanded(
@@ -87,9 +104,14 @@ class WorkerCard extends StatelessWidget {
                       Text('${worker.rating}',
                           style: const TextStyle(fontWeight: FontWeight.bold)),
                       const SizedBox(width: 8),
-                      Text('(${worker.completedJobs} jobs)',
+                      Flexible(
+                        child: Text(
+                          '(${worker.completedJobs} jobs)',
+                          overflow: TextOverflow.ellipsis,
                           style: const TextStyle(
-                              color: Colors.grey, fontSize: 12)),
+                              color: Colors.grey, fontSize: 12),
+                        ),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 8),

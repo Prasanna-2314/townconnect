@@ -1,0 +1,243 @@
+import 'dart:async';
+
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../models/booking_model.dart';
+import '../models/worker_profile_model.dart';
+import '../services/api_client.dart';
+import '../services/booking_service.dart';
+import '../services/worker_service.dart';
+import 'auth_provider.dart';
+
+final apiClientProvider = Provider<ApiClient>((ref) => ApiClient(ref));
+
+final workerServiceProvider = Provider<WorkerService>(
+  (ref) => WorkerService(ref.watch(apiClientProvider)),
+);
+
+final bookingServiceProvider = Provider<BookingService>(
+  (ref) => BookingService(ref.watch(apiClientProvider)),
+);
+
+class MyWorkerProfileNotifier extends AsyncNotifier<WorkerProfileModel?> {
+  @override
+  Future<WorkerProfileModel?> build() async {
+    final user = ref.watch(authProvider.select((s) => s.user));
+    if (user == null || user.role != 'Worker') {
+      return null;
+    }
+    return ref.read(workerServiceProvider).getMyProfile();
+  }
+
+  Future<void> refresh() async {
+    state = const AsyncLoading();
+    state = await AsyncValue.guard(() async {
+      final user = ref.read(authProvider).user;
+      if (user == null || user.role != 'Worker') {
+        return null;
+      }
+      return ref.read(workerServiceProvider).getMyProfile();
+    });
+  }
+
+  Future<WorkerProfileModel> saveProfile(WorkerProfileUpsertInput input) async {
+    final saved = await ref.read(workerServiceProvider).upsertMyProfile(input);
+    state = AsyncData(saved);
+    ref.invalidate(workersListProvider);
+    return saved;
+  }
+
+  Future<WorkerProfileModel> setAvailability({
+    required bool isAvailable,
+    double? locationLat,
+    double? locationLng,
+  }) async {
+    final updated = await ref.read(workerServiceProvider).updateAvailability(
+          isAvailable: isAvailable,
+          locationLat: locationLat,
+          locationLng: locationLng,
+        );
+    state = AsyncData(updated);
+    ref.invalidate(workersListProvider);
+    return updated;
+  }
+}
+
+final myWorkerProfileProvider =
+    AsyncNotifierProvider<MyWorkerProfileNotifier, WorkerProfileModel?>(
+  MyWorkerProfileNotifier.new,
+);
+
+final workersListProvider = FutureProvider<List<WorkerProfileModel>>((ref) async {
+  final user = ref.watch(authProvider.select((s) => s.user));
+  if (user == null) {
+    return [];
+  }
+  return ref.read(workerServiceProvider).listWorkers();
+});
+
+class BookingsNotifier extends AsyncNotifier<List<BookingModel>> {
+  @override
+  Future<List<BookingModel>> build() async {
+    final user = ref.watch(authProvider.select((s) => s.user));
+    if (user == null) {
+      return [];
+    }
+    return ref.read(bookingServiceProvider).getMyBookings();
+  }
+
+  Future<void> refresh() async {
+    final previous = state.valueOrNull;
+    if (previous == null) {
+      state = const AsyncLoading();
+    }
+    state = await AsyncValue.guard(() async {
+      final user = ref.read(authProvider).user;
+      if (user == null) {
+        return <BookingModel>[];
+      }
+      return ref.read(bookingServiceProvider).getMyBookings();
+    });
+  }
+
+  Future<BookingModel> createBooking({
+    required int workerProfileId,
+    required String serviceType,
+    required String description,
+    required String preferredDate,
+    required String preferredTime,
+    required double customerLat,
+    required double customerLng,
+    String? serviceAddress,
+    bool consentShared = true,
+  }) async {
+    final created = await ref.read(bookingServiceProvider).createBooking(
+          workerProfileId: workerProfileId,
+          serviceType: serviceType,
+          description: description,
+          preferredDate: preferredDate,
+          preferredTime: preferredTime,
+          serviceAddress: serviceAddress,
+          customerLat: customerLat,
+          customerLng: customerLng,
+          consentShared: consentShared,
+        );
+    final current = state.valueOrNull ?? const <BookingModel>[];
+    state = AsyncData([created, ...current]);
+    return created;
+  }
+
+  Future<BookingModel> updateStatus({
+    required int bookingId,
+    required String status,
+  }) async {
+    final updated = await ref.read(bookingServiceProvider).updateStatus(
+          bookingId: bookingId,
+          status: status,
+        );
+    final current = state.valueOrNull ?? const <BookingModel>[];
+    state = AsyncData([
+      for (final item in current)
+        if (item.id == bookingId) updated else item,
+    ]);
+    ref.invalidate(trackingProvider(bookingId));
+    if (status == 'Completed') {
+      ref.invalidate(myWorkerProfileProvider);
+      ref.invalidate(workersListProvider);
+    }
+    return updated;
+  }
+
+  Future<BookingTrackingModel> pushWorkerLocation({
+    required int bookingId,
+    required double workerLat,
+    required double workerLng,
+  }) async {
+    final tracking =
+        await ref.read(bookingServiceProvider).updateWorkerLocation(
+              bookingId: bookingId,
+              workerLat: workerLat,
+              workerLng: workerLng,
+            );
+    final current = state.valueOrNull;
+    if (current != null) {
+      state = AsyncData([
+        for (final item in current)
+          if (item.id == bookingId)
+            BookingModel(
+              id: item.id,
+              customerId: item.customerId,
+              workerProfileId: item.workerProfileId,
+              workerUserId: item.workerUserId,
+              customerName: item.customerName,
+              customerPhone: item.customerPhone,
+              workerName: item.workerName,
+              workerPhone: item.workerPhone,
+              workerProfession: item.workerProfession,
+              workerRating: item.workerRating,
+              workerBaseLat: item.workerBaseLat,
+              workerBaseLng: item.workerBaseLng,
+              serviceType: item.serviceType,
+              description: item.description,
+              preferredDate: item.preferredDate,
+              preferredTime: item.preferredTime,
+              serviceAddress: item.serviceAddress,
+              status: item.status,
+              customerLat: item.customerLat,
+              customerLng: item.customerLng,
+              workerLat: tracking.workerLat,
+              workerLng: tracking.workerLng,
+              createdAt: item.createdAt,
+              updatedAt: tracking.updatedAt,
+            )
+          else
+            item,
+      ]);
+    }
+    return tracking;
+  }
+}
+
+final bookingsProvider =
+    AsyncNotifierProvider<BookingsNotifier, List<BookingModel>>(
+  BookingsNotifier.new,
+);
+
+final trackingProvider =
+    StreamProvider.autoDispose.family<BookingTrackingModel, int>(
+  (ref, bookingId) {
+    final controller = StreamController<BookingTrackingModel>();
+    var isFetching = false;
+    Timer? timer;
+
+    Future<void> poll() async {
+      if (isFetching || controller.isClosed) return;
+      isFetching = true;
+      try {
+        final snapshot =
+            await ref.read(bookingServiceProvider).getTracking(bookingId);
+        if (!controller.isClosed) {
+          controller.add(snapshot);
+        }
+      } catch (e, st) {
+        if (!controller.isClosed) {
+          controller.addError(e, st);
+        }
+      } finally {
+        isFetching = false;
+      }
+    }
+
+    poll();
+    timer = Timer.periodic(const Duration(seconds: 3), (_) => poll());
+
+    ref.onDispose(() {
+      timer?.cancel();
+      if (!controller.isClosed) {
+        controller.close();
+      }
+    });
+
+    return controller.stream;
+  },
+);

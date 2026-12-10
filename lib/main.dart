@@ -3,13 +3,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'core/theme/app_theme.dart';
 import 'providers/auth_provider.dart';
+import 'services/maps_loader.dart';
 import 'screens/auth/choose_verification_method_screen.dart';
 import 'screens/auth/login_screen.dart';
 import 'screens/auth/otp_verification_screen.dart';
 import 'screens/customer/customer_home_screen.dart';
 import 'screens/worker/worker_home_screen.dart';
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  await ensureGoogleMapsLoaded();
   runApp(const ProviderScope(child: VillageConnectApp()));
 }
 

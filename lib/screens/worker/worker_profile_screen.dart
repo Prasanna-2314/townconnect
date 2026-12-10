@@ -1,275 +1,376 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
 import '../../core/constants/app_colors.dart';
 import '../../models/worker_model.dart';
-import '../../widgets/custom_button.dart';
-import '../chat/chat_screen.dart';
+import '../../providers/chat_providers.dart';
+import '../../services/api_client.dart';
+import '../../widgets/phone_actions.dart';
 import '../booking/service_request_screen.dart';
+import '../chat/chat_screen.dart';
 
-class WorkerProfileScreen extends StatelessWidget {
+class WorkerProfileScreen extends ConsumerStatefulWidget {
   final WorkerModel worker;
 
   const WorkerProfileScreen({super.key, required this.worker});
 
   @override
+  ConsumerState<WorkerProfileScreen> createState() =>
+      _WorkerProfileScreenState();
+}
+
+class _WorkerProfileScreenState extends ConsumerState<WorkerProfileScreen> {
+  bool _openingChat = false;
+
+  Future<void> _startChat() async {
+    final w = widget.worker;
+    if (w.isSample || w.userId == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Sample workers cannot receive live messages. Choose a registered worker.',
+          ),
+        ),
+      );
+      return;
+    }
+
+    setState(() => _openingChat = true);
+    try {
+      final conv = await ref
+          .read(conversationsProvider.notifier)
+          .openOrCreateConversation(otherUserId: w.userId!);
+      if (!mounted) return;
+      await Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => ChatScreen(
+            conversationId: conv.id,
+            otherUserName: w.name,
+          ),
+        ),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.message),
+          backgroundColor: AppColors.errorColor,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Could not open chat: $e'),
+          backgroundColor: AppColors.errorColor,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _openingChat = false);
+      }
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final worker = widget.worker;
+    final skillTags = worker.skills
+        .split(',')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+
     return Scaffold(
       backgroundColor: AppColors.backgroundColor,
-      appBar: AppBar(
-        title: const Text('Worker Profile',
-            style: TextStyle(color: Colors.black87)),
-        backgroundColor: Colors.white,
-        elevation: 0,
-        leading: IconButton(
-          icon: const Icon(Icons.arrow_back, color: Colors.black87),
-          onPressed: () => Navigator.pop(context),
-        ),
-      ),
-      body: SingleChildScrollView(
-        child: Column(
-          children: [
-            Container(
-              width: double.infinity,
-              color: Colors.white,
-              padding: const EdgeInsets.all(24),
-              child: Column(
-                children: [
-                  CircleAvatar(
-                    radius: 50,
-                    backgroundImage: NetworkImage(worker.imageUrl),
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
+      body: CustomScrollView(
+        slivers: [
+          SliverAppBar(
+            expandedHeight: 220,
+            pinned: true,
+            flexibleSpace: FlexibleSpaceBar(
+              title: Text(
+                worker.name,
+                style: const TextStyle(color: Colors.white, fontSize: 16),
+              ),
+              background: Container(
+                color: AppColors.primaryColor,
+                child: Center(
+                  child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Flexible(
-                        child: Text(worker.name,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                                fontSize: 24, fontWeight: FontWeight.bold)),
+                      CircleAvatar(
+                        radius: 46,
+                        backgroundColor: Colors.white,
+                        backgroundImage: worker.imageUrl.trim().isNotEmpty
+                            ? NetworkImage(worker.imageUrl)
+                            : null,
+                        onBackgroundImageError:
+                            worker.imageUrl.trim().isNotEmpty
+                                ? (_, __) {}
+                                : null,
+                        child: worker.imageUrl.trim().isEmpty
+                            ? Text(
+                                worker.name.isNotEmpty
+                                    ? worker.name[0].toUpperCase()
+                                    : 'W',
+                                style: const TextStyle(
+                                  color: AppColors.primaryColor,
+                                  fontSize: 32,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              )
+                            : null,
                       ),
-                      const SizedBox(width: 8),
-                      const Icon(Icons.verified, color: Colors.blue, size: 20),
+                      if (worker.isSample) ...[
+                        const SizedBox(height: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 3,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.2),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Text(
+                            'Sample Data',
+                            style: TextStyle(color: Colors.white, fontSize: 11),
+                          ),
+                        ),
+                      ],
                     ],
                   ),
-                  const SizedBox(height: 8),
-                  Text(worker.profession,
-                      style: const TextStyle(
-                          color: AppColors.primaryColor,
-                          fontSize: 16,
-                          fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                    children: [
-                      _ProfileStat(
-                          label: 'Rating', value: '${worker.rating} ⭐'),
-                      _ProfileStat(
-                          label: 'Jobs', value: '${worker.completedJobs}'),
-                      _ProfileStat(
-                          label: 'Distance', value: '${worker.distance} km'),
-                    ],
-                  )
-                ],
+                ),
               ),
             ),
-            const SizedBox(height: 8),
-            Container(
-              width: double.infinity,
-              color: Colors.white,
-              padding: const EdgeInsets.all(24),
+          ),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.all(20),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('About',
-                      style:
-                          TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 8),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              worker.profession,
+                              style: const TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              '₹${worker.startingPrice.toStringAsFixed(0)} starting fee',
+                              style: const TextStyle(
+                                fontSize: 16,
+                                color: AppColors.primaryColor,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Chip(
+                        backgroundColor: worker.isAvailable
+                            ? AppColors.successColor.withValues(alpha: 0.12)
+                            : Colors.grey.shade200,
+                        label: Text(
+                          worker.isAvailable ? 'Available' : 'Busy',
+                          style: TextStyle(
+                            color: worker.isAvailable
+                                ? AppColors.successColor
+                                : AppColors.textSecondary,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (worker.phone.trim().isNotEmpty) ...[
+                    const SizedBox(height: 14),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 14,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: AppColors.surfaceColor,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.grey.shade200),
+                      ),
+                      child: PhoneActionRow(
+                        phone: worker.phone,
+                        contactLabel: worker.name,
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      _statBox('Rating', '${worker.rating} ★', Icons.star),
+                      const SizedBox(width: 10),
+                      _statBox('Jobs', '${worker.completedJobs}', Icons.work),
+                      const SizedBox(width: 10),
+                      _statBox(
+                        'Experience',
+                        '${worker.experienceYears} yrs',
+                        Icons.timelapse,
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 22),
                   const Text(
-                      'Professional and experienced worker providing high-quality services in the local area. Guaranteed satisfaction.',
-                      style: TextStyle(color: Colors.grey, height: 1.5)),
-                  const SizedBox(height: 24),
-                  const Text('Service Details',
-                      style:
-                          TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 16),
-                  _DetailRow(
-                      icon: Icons.monetization_on,
-                      title: 'Starting Price',
-                      value: '₹${worker.startingPrice}'),
-                  const SizedBox(height: 12),
-                  const _DetailRow(
-                      icon: Icons.access_time,
-                      title: 'Working Hours',
-                      value: '9:00 AM - 6:00 PM'),
-                  const SizedBox(height: 12),
-                  const _DetailRow(
-                      icon: Icons.location_on,
-                      title: 'Service Area',
-                      value: 'Within 10 km radius'),
-                  const SizedBox(height: 24),
-                  const Text('Reviews (24)',
-                      style:
-                          TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-                  const SizedBox(height: 16),
-                  const _ReviewCard(
-                    name: 'Amit Patel',
-                    rating: 5,
-                    date: '2 days ago',
-                    comment:
-                        'Excellent service. Worker arrived on time and fixed the issue quickly.',
+                    'About',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
                   ),
-                  const _ReviewCard(
-                    name: 'Priya Singh',
-                    rating: 4.5,
-                    date: '1 week ago',
-                    comment: 'Very professional. Reasonable pricing.',
+                  const SizedBox(height: 8),
+                  Text(
+                    worker.bio.trim().isNotEmpty
+                        ? worker.bio
+                        : 'Experienced ${worker.profession.toLowerCase()} serving ${worker.serviceArea.isNotEmpty ? worker.serviceArea : 'your local area'}.',
+                    style: const TextStyle(
+                      color: AppColors.textSecondary,
+                      height: 1.5,
+                    ),
                   ),
+                  if (skillTags.isNotEmpty) ...[
+                    const SizedBox(height: 20),
+                    const Text(
+                      'Skills & Services',
+                      style:
+                          TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                    ),
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: skillTags
+                          .map(
+                            (tag) => Chip(
+                              label: Text(tag),
+                              backgroundColor: Colors.grey.shade100,
+                            ),
+                          )
+                          .toList(),
+                    ),
+                  ],
+                  const SizedBox(height: 20),
+                  const Text(
+                    'Service Details',
+                    style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 8),
+                  if (worker.serviceArea.isNotEmpty)
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.location_on_outlined,
+                          color: AppColors.primaryColor),
+                      title: const Text('Service Area'),
+                      subtitle: Text(
+                        '${worker.serviceArea} (within ${worker.serviceRadiusKm} km)',
+                      ),
+                    ),
+                  if (worker.languages.isNotEmpty)
+                    ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.translate,
+                          color: AppColors.primaryColor),
+                      title: const Text('Languages'),
+                      subtitle: Text(worker.languages),
+                    ),
+                  const SizedBox(height: 80),
                 ],
               ),
             ),
-          ],
-        ),
-      ),
-      bottomNavigationBar: Container(
-        padding: const EdgeInsets.all(16),
-        color: Colors.white,
-        child: Row(
-          children: [
-            Expanded(
-              child: CustomButton(
-                text: 'Chat',
-                isOutlined: true,
-                onPressed: () {
-                  Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                          builder: (_) => ChatScreen(workerName: worker.name)));
-                },
-              ),
-            ),
-            const SizedBox(width: 16),
-            Expanded(
-              flex: 2,
-              child: CustomButton(
-                text: 'Request Service',
-                onPressed: () {
-                  Navigator.push(
-                      context,
-                      MaterialPageRoute(
-                          builder: (_) =>
-                              ServiceRequestScreen(worker: worker)));
-                },
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-}
-
-class _ProfileStat extends StatelessWidget {
-  final String label;
-  final String value;
-
-  const _ProfileStat({required this.label, required this.value});
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      children: [
-        Text(value,
-            style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
-        const SizedBox(height: 4),
-        Text(label, style: const TextStyle(color: Colors.grey, fontSize: 12)),
-      ],
-    );
-  }
-}
-
-class _DetailRow extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final String value;
-
-  const _DetailRow(
-      {required this.icon, required this.title, required this.value});
-
-  @override
-  Widget build(BuildContext context) {
-    return Row(
-      children: [
-        Icon(icon, color: Colors.grey, size: 20),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Text(title,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(color: Colors.grey)),
-        ),
-        const SizedBox(width: 8),
-        Flexible(
-          child: Text(value,
-              textAlign: TextAlign.end,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontWeight: FontWeight.bold)),
-        ),
-      ],
-    );
-  }
-}
-
-class _ReviewCard extends StatelessWidget {
-  final String name;
-  final double rating;
-  final String date;
-  final String comment;
-
-  const _ReviewCard({
-    required this.name,
-    required this.rating,
-    required this.date,
-    required this.comment,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.all(16),
-      decoration: BoxDecoration(
-        color: Colors.grey.shade50,
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Text(name,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(fontWeight: FontWeight.bold)),
-              ),
-              const SizedBox(width: 8),
-              Text(date,
-                  style: const TextStyle(color: Colors.grey, fontSize: 12)),
-            ],
           ),
-          const SizedBox(height: 4),
-          Row(
-            children: [
-              const Icon(Icons.star, color: AppColors.secondaryColor, size: 14),
-              const SizedBox(width: 4),
-              Text('$rating',
-                  style: const TextStyle(
-                      fontSize: 12, fontWeight: FontWeight.bold)),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Text(comment,
-              style: const TextStyle(color: Colors.black87, fontSize: 14)),
         ],
+      ),
+      bottomNavigationBar: SafeArea(
+        child: Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: Colors.white,
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.05),
+                blurRadius: 10,
+                offset: const Offset(0, -4),
+              ),
+            ],
+          ),
+          child: Row(
+            children: [
+              OutlinedButton.icon(
+                onPressed: _openingChat ? null : _startChat,
+                icon: _openingChat
+                    ? const SizedBox(
+                        width: 16,
+                        height: 16,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      )
+                    : const Icon(Icons.chat),
+                label: const Text('Chat'),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: ElevatedButton(
+                  onPressed: () async {
+                    final created = await Navigator.push<bool>(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) => ServiceRequestScreen(worker: worker),
+                      ),
+                    );
+                    if (created == true && context.mounted) {
+                      Navigator.of(context).pop(true);
+                    }
+                  },
+                  child: const Text('Request Service'),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _statBox(String label, String value, IconData icon) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: AppColors.surfaceColor,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: Colors.grey.shade200),
+        ),
+        child: Column(
+          children: [
+            Icon(icon, size: 18, color: AppColors.primaryColor),
+            const SizedBox(height: 4),
+            Text(
+              value,
+              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+            ),
+            Text(
+              label,
+              style: const TextStyle(
+                fontSize: 11,
+                color: AppColors.textSecondary,
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }

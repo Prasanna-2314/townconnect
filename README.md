@@ -123,3 +123,28 @@ flutter test
 | Startup fails immediately | Missing required env variables in `.env` | Check startup error message and fill all required keys in `.env` (compared against `.env.example`) |
 | Indian SMS OTP rejected / dropped | TRAI DLT Sender ID or Template ID missing/unapproved | Register Entity, Sender ID, and OTP template on DLT and set `MSG91_DLT_TEMPLATE_ID` & `MSG91_SENDER_ID` |
 | Twilio SMS fails for new users | Twilio trial account restriction | Verify the recipient phone number in Twilio Console or upgrade from trial |
+
+---
+
+## Google Maps Setup (Web & Android)
+
+Google Maps API keys must **never** be committed to source control or placed in `web/index.html`.
+
+1. **Create & restrict a Google Maps API key:**
+   - Open [Google Cloud Console → Credentials](https://console.cloud.google.com/apis/credentials).
+   - Enable **Maps JavaScript API** (for Flutter Web) and **Maps SDK for Android** (for Android).
+   - Create an API key and restrict it:
+     - **Web (HTTP referrers):** `http://localhost:8080/*`, `http://127.0.0.1:8080/*` (and your production domain).
+     - **Android apps:** add your package name (`com.example.village_connect`) and SHA-1 certificate fingerprint.
+2. **Run on Flutter Web (Chrome) without committing the key:**
+   ```powershell
+   flutter run -d chrome --web-port 8080 --dart-define=GOOGLE_MAPS_API_KEY=YOUR_REAL_KEY
+   ```
+   At startup, `lib/main.dart` injects `https://maps.googleapis.com/maps/api/js?key=...` dynamically before `runApp`. If omitted, `AppMap` displays `"Google Maps key not configured"` without crashing.
+3. **Configure Android (gitignored secrets file):**
+   - Copy `android/secrets.properties.example` to `android/secrets.properties` (or edit `android/local.properties`, both gitignored) and set:
+     ```properties
+     MAPS_API_KEY=YOUR_REAL_KEY
+     ```
+   - `android/app/build.gradle.kts` reads `MAPS_API_KEY` into `manifestPlaceholders["MAPS_API_KEY"]` for `AndroidManifest.xml`.
+4. **Windows desktop fallback:** `google_maps_flutter` does not support Windows desktop; `AppMap` automatically uses OpenStreetMap (`flutter_map`) on Windows.

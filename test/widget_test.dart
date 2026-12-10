@@ -2,13 +2,19 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:village_connect/main.dart';
 import 'package:village_connect/models/auth_models.dart';
+import 'package:village_connect/models/booking_model.dart';
+import 'package:village_connect/models/chat_models.dart';
 import 'package:village_connect/models/worker_model.dart';
+import 'package:village_connect/models/worker_profile_model.dart';
 import 'package:village_connect/providers/auth_provider.dart';
+import 'package:village_connect/providers/chat_providers.dart';
+import 'package:village_connect/providers/service_flow_providers.dart';
 import 'package:village_connect/screens/admin/admin_dashboard_screen.dart';
 import 'package:village_connect/screens/auth/choose_verification_method_screen.dart';
 import 'package:village_connect/screens/auth/forgot_password_screen.dart';
@@ -16,21 +22,49 @@ import 'package:village_connect/screens/auth/reset_password_screen.dart';
 import 'package:village_connect/screens/booking/service_request_screen.dart';
 import 'package:village_connect/screens/chat/chat_screen.dart';
 import 'package:village_connect/screens/customer/customer_home_screen.dart';
+import 'package:village_connect/screens/customer/notifications_screen.dart';
 import 'package:village_connect/screens/customer/post_requirement_screen.dart';
 import 'package:village_connect/screens/maps/map_screen.dart';
+import 'package:village_connect/screens/worker/edit_work_profile_screen.dart';
 import 'package:village_connect/screens/worker/worker_home_screen.dart';
 import 'package:village_connect/screens/worker/worker_profile_screen.dart';
+import 'package:village_connect/services/api_client.dart';
 import 'package:village_connect/services/auth_service.dart';
+import 'package:village_connect/services/booking_service.dart';
+import 'package:village_connect/services/chat_service.dart';
 import 'package:village_connect/services/session_storage.dart';
+import 'package:village_connect/services/worker_service.dart';
 import 'package:village_connect/widgets/worker_card.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   setUpAll(() {
     HttpOverrides.global = _MockHttpOverrides();
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('flutter.baseflow.com/geolocator'),
+      (MethodCall call) async {
+        switch (call.method) {
+          case 'isLocationServiceEnabled':
+            return false;
+          case 'checkPermission':
+          case 'requestPermission':
+            return 0;
+          default:
+            return null;
+        }
+      },
+    );
   });
 
   tearDownAll(() {
     HttpOverrides.global = null;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+      const MethodChannel('flutter.baseflow.com/geolocator'),
+      null,
+    );
   });
 
   void setMobileViewport(WidgetTester tester) {
@@ -40,9 +74,15 @@ void main() {
   }
 
   ProviderScope buildApp(_FakeAuthService fakeService) {
+    final fakeWorkerService = _FakeWorkerService();
+    final fakeBookingService = _FakeBookingService();
+    final fakeChatService = _FakeChatService();
     return ProviderScope(
       overrides: [
         authServiceProvider.overrideWithValue(fakeService),
+        workerServiceProvider.overrideWithValue(fakeWorkerService),
+        bookingServiceProvider.overrideWithValue(fakeBookingService),
+        chatServiceProvider.overrideWithValue(fakeChatService),
         authProvider.overrideWith(
           (ref) => AuthNotifier(
             authService: fakeService,
@@ -126,6 +166,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Good morning, Alice Doe'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('Login handles wrong password, unverified channel selection, verified login, and logout', (tester) async {
@@ -183,6 +224,62 @@ void main() {
     expect(find.text('Welcome to Village Connect'), findsOneWidget);
   });
 
+  testWidgets('Customer home tabs, categories, profile, and explore work',
+      (tester) async {
+    setMobileViewport(tester);
+    final fakeService = _FakeAuthService();
+    final authedNotifier = _PreAuthedNotifier(fakeService);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authServiceProvider.overrideWithValue(fakeService),
+          workerServiceProvider.overrideWithValue(_FakeWorkerService()),
+          bookingServiceProvider.overrideWithValue(_FakeBookingService()),
+          chatServiceProvider.overrideWithValue(_FakeChatService()),
+          authProvider.overrideWith((ref) => authedNotifier),
+        ],
+        child: const MaterialApp(home: CustomerHomeScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Finder navTab(String label) => find.descendant(
+          of: find.byType(BottomNavigationBar),
+          matching: find.text(label),
+        );
+
+    // Tap Explore bottom nav tab
+    await tester.tap(navTab('Explore'));
+    await tester.pumpAndSettle();
+    expect(find.text('Explore Workers'), findsOneWidget);
+
+    // Tap Bookings bottom nav tab
+    await tester.tap(navTab('Bookings'));
+    await tester.pumpAndSettle();
+    expect(find.text('My Bookings'), findsOneWidget);
+
+    // Tap Messages bottom nav tab
+    await tester.tap(navTab('Messages'));
+    await tester.pumpAndSettle();
+    expect(find.text('No messages yet'), findsOneWidget);
+
+    // Tap Profile bottom nav tab
+    await tester.tap(navTab('Profile'));
+    await tester.pumpAndSettle();
+    expect(find.text('My Profile'), findsOneWidget);
+
+    // Return Home and tap Plumbing category -> opens filtered Explore
+    await tester.tap(navTab('Home'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Plumbing'));
+    await tester.tap(find.text('Plumbing'));
+    await tester.pumpAndSettle();
+    expect(find.text('Explore Workers'), findsOneWidget);
+    expect(find.text('Ramesh Kumar'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('Forgot password supports channel choice and reset password flow', (tester) async {
     setMobileViewport(tester);
     final fakeService = _FakeAuthService();
@@ -226,6 +323,8 @@ void main() {
     final screens = <Widget>[
       const CustomerHomeScreen(),
       const WorkerHomeScreen(),
+      const EditWorkProfileScreen(),
+      const NotificationsScreen(),
       const ChooseVerificationMethodScreen(
         identifier: 'sarah@example.com',
         maskedEmail: 's***@example.com',
@@ -236,7 +335,7 @@ void main() {
       const PostRequirementScreen(),
       ServiceRequestScreen(worker: worker),
       WorkerProfileScreen(worker: worker),
-      ChatScreen(workerName: worker.name),
+      ChatScreen(conversationId: 1, otherUserName: worker.name),
       const MapScreen(),
       const AdminDashboardScreen(),
       Scaffold(body: WorkerCard(worker: worker, onTap: () {})),
@@ -247,6 +346,9 @@ void main() {
         ProviderScope(
           overrides: [
             authServiceProvider.overrideWithValue(fakeService),
+            workerServiceProvider.overrideWithValue(_FakeWorkerService()),
+            bookingServiceProvider.overrideWithValue(_FakeBookingService()),
+            chatServiceProvider.overrideWithValue(_FakeChatService()),
             authProvider.overrideWith((ref) => authedNotifier),
           ],
           child: MaterialApp(home: screen),
@@ -255,16 +357,162 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
     }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Bottom navigation tabs switch to the right page on Customer and Worker homes',
+      (tester) async {
+    setMobileViewport(tester);
+    final fakeService = _FakeAuthService();
+
+    // 1. Customer bottom tabs
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authServiceProvider.overrideWithValue(fakeService),
+          workerServiceProvider.overrideWithValue(_FakeWorkerService()),
+          bookingServiceProvider.overrideWithValue(_FakeBookingService()),
+          chatServiceProvider.overrideWithValue(_FakeChatService()),
+          authProvider.overrideWith((ref) => _PreAuthedNotifier(fakeService)),
+        ],
+        child: const MaterialApp(home: CustomerHomeScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Finder customerTab(String label) => find.descendant(
+          of: find.byType(BottomNavigationBar),
+          matching: find.text(label),
+        );
+
+    expect(find.text('Active Requests'), findsOneWidget);
+
+    await tester.tap(customerTab('Explore'));
+    await tester.pumpAndSettle();
+    expect(find.text('Explore Workers'), findsOneWidget);
+
+    await tester.tap(customerTab('Bookings'));
+    await tester.pumpAndSettle();
+    expect(find.text('My Bookings'), findsOneWidget);
+
+    await tester.tap(customerTab('Messages'));
+    await tester.pumpAndSettle();
+    expect(find.text('No messages yet'), findsOneWidget);
+
+    await tester.tap(customerTab('Profile'));
+    await tester.pumpAndSettle();
+    expect(find.text('My Profile'), findsOneWidget);
+
+    // 2. Worker bottom tabs
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authServiceProvider.overrideWithValue(fakeService),
+          workerServiceProvider.overrideWithValue(_FakeWorkerService()),
+          bookingServiceProvider.overrideWithValue(_FakeBookingService()),
+          chatServiceProvider.overrideWithValue(_FakeChatService()),
+          authProvider.overrideWith(
+            (ref) => _PreAuthedNotifier(fakeService, role: 'Worker'),
+          ),
+        ],
+        child: const MaterialApp(home: WorkerHomeScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    Finder workerTab(String label) => find.descendant(
+          of: find.byType(BottomNavigationBar),
+          matching: find.text(label),
+        );
+
+    expect(find.text('Worker Dashboard'), findsOneWidget);
+
+    await tester.tap(workerTab('Jobs'));
+    await tester.pumpAndSettle();
+    expect(find.text('Job Requests'), findsOneWidget);
+
+    await tester.tap(workerTab('Earnings'));
+    await tester.pumpAndSettle();
+    expect(find.text('Estimated Completed Earnings'), findsOneWidget);
+
+    await tester.tap(workerTab('Messages'));
+    await tester.pumpAndSettle();
+    expect(find.text('No conversations yet'), findsOneWidget);
+
+    await tester.tap(workerTab('Profile'));
+    await tester.pumpAndSettle();
+    expect(find.text('My Work Profile'), findsAtLeastNWidgets(1));
+    expect(find.text('Customers can see this number'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Worker profile shows phone actions and booking screen requires consent',
+      (tester) async {
+    setMobileViewport(tester);
+    final fakeService = _FakeAuthService();
+    const worker = WorkerModel(
+      id: '7',
+      userId: 42,
+      name: 'Ramesh Plumber',
+      profession: 'Plumber',
+      rating: 4.9,
+      completedJobs: 15,
+      distance: 1.5,
+      startingPrice: 300,
+      isAvailable: true,
+      imageUrl: '',
+      latitude: 12.9716,
+      longitude: 77.5946,
+      phone: '+919876543210',
+      isSample: false,
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authServiceProvider.overrideWithValue(fakeService),
+          workerServiceProvider.overrideWithValue(_FakeWorkerService()),
+          bookingServiceProvider.overrideWithValue(_FakeBookingService()),
+          chatServiceProvider.overrideWithValue(_FakeChatService()),
+          authProvider.overrideWith((ref) => _PreAuthedNotifier(fakeService)),
+        ],
+        child: const MaterialApp(home: WorkerProfileScreen(worker: worker)),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('+919876543210'), findsOneWidget);
+    expect(find.byIcon(Icons.copy_outlined), findsOneWidget);
+    expect(find.byIcon(Icons.call), findsOneWidget);
+
+    await tester.tap(find.text('Request Service'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.text('Your phone number and location will be shared with this worker'),
+      findsOneWidget,
+    );
+    await tester.enterText(find.byType(TextFormField).at(0), '12 MG Road');
+    await tester.enterText(find.byType(TextFormField).at(1), 'Sink leaking');
+    await tester.ensureVisible(find.text('Confirm Booking Request'));
+    await tester.tap(find.text('Confirm Booking Request'));
+    await tester.pumpAndSettle();
+
+    expect(
+      find.textContaining('tick the consent box'),
+      findsOneWidget,
+    );
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }
 
 class _PreAuthedNotifier extends AuthNotifier {
-  _PreAuthedNotifier(_FakeAuthService service)
+  _PreAuthedNotifier(_FakeAuthService service, {String role = 'Customer'})
       : super(
             authService: service,
             storage: _MemorySessionStorage(),
             autoRestore: false) {
-    state = const AuthState.authenticated(
+    state = AuthState.authenticated(
       AuthSession(
         accessToken: 'access',
         refreshToken: 'refresh',
@@ -274,7 +522,7 @@ class _PreAuthedNotifier extends AuthNotifier {
           name: 'Sarah',
           email: 'sarah@example.com',
           phone: '+919876543210',
-          role: 'Customer',
+          role: role,
           isVerified: true,
         ),
       ),
@@ -551,6 +799,207 @@ const List<int> _transparentImage = <int>[
   0x60,
   0x82,
 ];
+
+class _FakeWorkerService implements WorkerService {
+  WorkerProfileModel? _myProfile;
+
+  @override
+  Future<WorkerProfileModel?> getMyProfile() async => _myProfile;
+
+  @override
+  Future<List<WorkerProfileModel>> listWorkers({
+    String? category,
+    String? search,
+    bool? isAvailable,
+  }) async {
+    return _myProfile != null ? [_myProfile!] : [];
+  }
+
+  @override
+  Future<WorkerProfileModel> updateAvailability({
+    required bool isAvailable,
+    double? locationLat,
+    double? locationLng,
+  }) async {
+    _myProfile ??= const WorkerProfileModel(
+      id: 1,
+      userId: 1,
+      workerName: 'Sarah',
+      workerPhone: '+919876543210',
+      profession: 'Plumber',
+      bio: 'Quick repairs',
+      skills: 'Pipe fitting',
+      experienceYears: 3,
+      serviceArea: 'Central',
+      serviceRadiusKm: 5,
+      languages: 'English',
+      rating: 5.0,
+      completedJobs: 0,
+      startingPrice: 250,
+      isAvailable: true,
+    );
+    return _myProfile!;
+  }
+
+  @override
+  Future<WorkerProfileModel> upsertMyProfile(
+      WorkerProfileUpsertInput input) async {
+    _myProfile = WorkerProfileModel(
+      id: 1,
+      userId: 1,
+      workerName: 'Sarah',
+      workerPhone: '+919876543210',
+      profession: input.profession,
+      bio: input.bio,
+      skills: input.skills,
+      experienceYears: input.experienceYears,
+      serviceArea: input.serviceArea,
+      serviceRadiusKm: input.serviceRadiusKm,
+      languages: input.languages,
+      rating: 5.0,
+      completedJobs: 0,
+      startingPrice: input.startingPrice,
+      isAvailable: input.isAvailable,
+      locationLat: input.locationLat,
+      locationLng: input.locationLng,
+    );
+    return _myProfile!;
+  }
+}
+
+class _FakeBookingService implements BookingService {
+  @override
+  Future<BookingModel> createBooking({
+    required int workerProfileId,
+    required String serviceType,
+    required String description,
+    required String preferredDate,
+    required String preferredTime,
+    required double customerLat,
+    required double customerLng,
+    String? serviceAddress,
+    bool consentShared = true,
+  }) async {
+    throw const ApiException('Not implemented in stub');
+  }
+
+  @override
+  Future<List<BookingModel>> getMyBookings() async => [];
+
+  @override
+  Future<BookingTrackingModel> getTracking(int bookingId) async {
+    return BookingTrackingModel(
+      bookingId: bookingId,
+      status: 'OnTheWay',
+      workerName: 'Ramesh',
+      workerProfession: 'Plumber',
+      workerPhone: '+919876543210',
+      workerLat: 12.976,
+      workerLng: 77.599,
+      customerLat: 12.9716,
+      customerLng: 77.5946,
+      updatedAt: DateTime(2026),
+    );
+  }
+
+  @override
+  Future<BookingModel> updateStatus({
+    required int bookingId,
+    required String status,
+  }) async {
+    throw const ApiException('Not implemented in stub');
+  }
+
+  @override
+  Future<BookingTrackingModel> updateWorkerLocation({
+    required int bookingId,
+    required double workerLat,
+    required double workerLng,
+  }) async {
+    return getTracking(bookingId);
+  }
+}
+
+class _FakeChatService implements ChatService {
+  final List<ChatMessageModel> _messages = [];
+
+  @override
+  Future<({Uint8List bytes, String? contentType})> fetchVoiceBytes(
+      String audioUrl) async {
+    return (bytes: Uint8List(0), contentType: 'audio/webm');
+  }
+
+  @override
+  Future<ConversationModel> getOrCreateConversation({
+    required int otherUserId,
+    int? bookingId,
+  }) async {
+    return ConversationModel(
+      id: 1,
+      customerId: 1,
+      workerUserId: otherUserId,
+      bookingId: bookingId,
+      otherUserId: otherUserId,
+      otherUserName: 'Ramesh Plumber',
+      otherUserRole: 'Worker',
+      lastMessageAt: DateTime(2026),
+      unreadCount: 0,
+      createdAt: DateTime(2026),
+    );
+  }
+
+  @override
+  Future<List<ConversationModel>> listConversations() async => [];
+
+  @override
+  Future<List<ChatMessageModel>> listMessages({
+    required int conversationId,
+    int? afterId,
+  }) async {
+    return _messages;
+  }
+
+  @override
+  Future<int> markConversationRead(int conversationId) async => 0;
+
+  @override
+  Future<ChatMessageModel> sendTextMessage({
+    required int conversationId,
+    required String text,
+  }) async {
+    final msg = ChatMessageModel(
+      id: _messages.length + 1,
+      conversationId: conversationId,
+      senderId: 1,
+      type: 'text',
+      text: text,
+      createdAt: DateTime(2026),
+    );
+    _messages.add(msg);
+    return msg;
+  }
+
+  @override
+  Future<ChatMessageModel> sendVoiceMessage({
+    required int conversationId,
+    required Uint8List bytes,
+    required int durationSec,
+    required String contentType,
+    String filename = 'voice_note.webm',
+  }) async {
+    final msg = ChatMessageModel(
+      id: _messages.length + 1,
+      conversationId: conversationId,
+      senderId: 1,
+      type: 'voice',
+      audioUrl: '/chat/voice/${_messages.length + 1}',
+      audioDurationSec: durationSec,
+      createdAt: DateTime(2026),
+    );
+    _messages.add(msg);
+    return msg;
+  }
+}
 
 class _MockHttpOverrides extends HttpOverrides {
   @override

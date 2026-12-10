@@ -8,3 +8,4 @@ analyzer:
     - flutter/**
     - .venv/**
     - .venv312/**
+    - android/**

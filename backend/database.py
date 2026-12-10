@@ -11,7 +11,7 @@ Base = declarative_base()
 
 
 def init_db() -> None:
-    """Create missing tables and safely upgrade legacy SQLite tables if needed."""
+    """Create missing tables and safely add any missing columns without deleting data."""
     from . import models  # noqa: F401
 
     inspector = inspect(engine)
@@ -50,6 +50,49 @@ def init_db() -> None:
             if "refresh_token_hash" not in sess_cols and "token_hash" in sess_cols:
                 with engine.begin() as conn:
                     conn.execute(text("ALTER TABLE sessions RENAME COLUMN token_hash TO refresh_token_hash"))
+
+        if "worker_profiles" in table_names:
+            wp_cols = {col["name"] for col in inspector.get_columns("worker_profiles")}
+            alter_wp_cols = {
+                "bio": "TEXT NOT NULL DEFAULT ''",
+                "skills": "VARCHAR(500) NOT NULL DEFAULT ''",
+                "experience_years": "INTEGER NOT NULL DEFAULT 0",
+                "service_area": "VARCHAR(255) NOT NULL DEFAULT ''",
+                "service_radius_km": "INTEGER NOT NULL DEFAULT 5",
+                "languages": "VARCHAR(255) NOT NULL DEFAULT ''",
+                "phone_public": "VARCHAR(32)",
+                "updated_at": "TIMESTAMP",
+            }
+            with engine.begin() as conn:
+                for col_name, col_type in alter_wp_cols.items():
+                    if col_name not in wp_cols:
+                        conn.execute(text(f"ALTER TABLE worker_profiles ADD COLUMN {col_name} {col_type}"))
+                dup_check = conn.execute(
+                    text("SELECT user_id FROM worker_profiles GROUP BY user_id HAVING COUNT(*) > 1")
+                ).fetchone()
+                if dup_check is None:
+                    conn.execute(
+                        text(
+                            "CREATE UNIQUE INDEX IF NOT EXISTS ix_worker_profiles_user_id_unique "
+                            "ON worker_profiles (user_id)"
+                        )
+                    )
+
+        if "bookings" in table_names:
+            booking_cols = {col["name"] for col in inspector.get_columns("bookings")}
+            alter_booking_cols = {
+                "service_address": "VARCHAR(255)",
+                "customer_lat": "FLOAT",
+                "customer_lng": "FLOAT",
+                "worker_lat": "FLOAT",
+                "worker_lng": "FLOAT",
+                "created_at": "TIMESTAMP",
+                "updated_at": "TIMESTAMP",
+            }
+            with engine.begin() as conn:
+                for col_name, col_type in alter_booking_cols.items():
+                    if col_name not in booking_cols:
+                        conn.execute(text(f"ALTER TABLE bookings ADD COLUMN {col_name} {col_type}"))
 
     Base.metadata.create_all(bind=engine)
 
