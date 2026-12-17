@@ -32,8 +32,10 @@ import 'package:village_connect/services/api_client.dart';
 import 'package:village_connect/services/auth_service.dart';
 import 'package:village_connect/services/booking_service.dart';
 import 'package:village_connect/services/chat_service.dart';
+import 'package:village_connect/services/google_maps_api_service.dart';
 import 'package:village_connect/services/session_storage.dart';
 import 'package:village_connect/services/worker_service.dart';
+import 'package:village_connect/widgets/app_map.dart';
 import 'package:village_connect/widgets/worker_card.dart';
 
 void main() {
@@ -474,6 +476,7 @@ void main() {
           workerServiceProvider.overrideWithValue(_FakeWorkerService()),
           bookingServiceProvider.overrideWithValue(_FakeBookingService()),
           chatServiceProvider.overrideWithValue(_FakeChatService()),
+          googleMapsApiServiceProvider.overrideWithValue(_FakeGoogleMapsApiService()),
           authProvider.overrideWith((ref) => _PreAuthedNotifier(fakeService)),
         ],
         child: const MaterialApp(home: WorkerProfileScreen(worker: worker)),
@@ -489,11 +492,17 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(
+      find.text('Work Location (Fixed Job Site)'),
+      findsOneWidget,
+    );
+    expect(
       find.text('Your phone number and location will be shared with this worker'),
       findsOneWidget,
     );
-    await tester.enterText(find.byType(TextFormField).at(0), '12 MG Road');
-    await tester.enterText(find.byType(TextFormField).at(1), 'Sink leaking');
+    await tester.enterText(find.byType(TextFormField).at(0), '12 MG Road, Bangalore');
+    await tester.enterText(find.byType(TextFormField).at(1), 'Near blue gate');
+    await tester.enterText(find.byType(TextFormField).at(2), 'Sink leaking');
+    await tester.pump(const Duration(seconds: 1));
     await tester.ensureVisible(find.text('Confirm Booking Request'));
     await tester.tap(find.text('Confirm Booking Request'));
     await tester.pumpAndSettle();
@@ -502,6 +511,206 @@ void main() {
       find.textContaining('tick the consent box'),
       findsOneWidget,
     );
+
+    // Clear address so coordinates reset and confirm validation blocks without location
+    await tester.enterText(find.byType(TextFormField).at(0), '');
+    await tester.pump();
+    await tester.enterText(find.byType(TextFormField).at(0), 'Unknown Place');
+    await tester.ensureVisible(find.text('Confirm Booking Request'));
+    await tester.tap(find.text('Confirm Booking Request'));
+    await tester.pumpAndSettle();
+    expect(find.text('Please confirm the work location'), findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'Worker job card & details enforce work-location + phone privacy across pending, active, completed and missing Maps key',
+      (tester) async {
+    expect(canShowCustomerPhone('Requested'), isFalse);
+    expect(canShowCustomerPhone('Accepted'), isTrue);
+    expect(canShowCustomerPhone('OnTheWay'), isTrue);
+    expect(canShowCustomerPhone('Arrived'), isTrue);
+    expect(canShowCustomerPhone('Completed'), isFalse);
+    expect(canShowCustomerPhone('Cancelled'), isFalse);
+    expect(canShowCustomerPhone('Rejected'), isFalse);
+
+    expect(canShowExactWorkLocation('Requested'), isFalse);
+    expect(canShowExactWorkLocation('Accepted'), isTrue);
+    expect(canShowExactWorkLocation('OnTheWay'), isTrue);
+    expect(canShowExactWorkLocation('Arrived'), isTrue);
+    expect(canShowExactWorkLocation('Completed'), isFalse);
+
+    expect(formatDistanceKm(0.06), isNot('0.0 km'));
+    expect(formatDistanceKm(263.1), '263.1 km');
+
+    final zeroCoordJob = BookingModel(
+      id: 1,
+      customerId: 2,
+      workerProfileId: 1,
+      customerName: 'Test',
+      workerName: 'Worker',
+      workerProfession: 'Plumber',
+      workerRating: 5.0,
+      serviceType: 'Plumber',
+      description: 'Test',
+      preferredDate: 'Today',
+      preferredTime: '10:00 AM',
+      status: 'Accepted',
+      workLat: 0.0,
+      workLng: 0.0,
+      createdAt: DateTime(2026),
+      updatedAt: DateTime(2026),
+    );
+    expect(getJobDestination(zeroCoordJob), isNull);
+
+    setMobileViewport(tester);
+    final fakeAuth = _FakeAuthService();
+    final fakeWorkers = _FakeWorkerService(
+      initialProfile: const WorkerProfileModel(
+        id: 1,
+        userId: 1,
+        workerName: 'Sarah',
+        workerPhone: '+919876543210',
+        profession: 'Painter',
+        bio: 'Interior & exterior',
+        skills: 'Painting',
+        experienceYears: 4,
+        serviceArea: 'Mangalore',
+        serviceRadiusKm: 15,
+        languages: 'English',
+        rating: 4.9,
+        completedJobs: 10,
+        startingPrice: 400,
+        isAvailable: true,
+        locationLat: 12.9716,
+        locationLng: 77.5946,
+      ),
+    );
+    final statefulBookings = _StatefulBookingService();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authServiceProvider.overrideWithValue(fakeAuth),
+          workerServiceProvider.overrideWithValue(fakeWorkers),
+          bookingServiceProvider.overrideWithValue(statefulBookings),
+          chatServiceProvider.overrideWithValue(_FakeChatService()),
+          googleMapsApiServiceProvider.overrideWithValue(_FakeGoogleMapsApiService()),
+          authProvider.overrideWith(
+            (ref) => _PreAuthedNotifier(fakeAuth, role: 'Worker'),
+          ),
+        ],
+        child: const MaterialApp(home: WorkerHomeScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Navigate to Jobs tab
+    await tester.tap(
+      find.descendant(
+        of: find.byType(BottomNavigationBar),
+        matching: find.text('Jobs'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Requested state: phone, copy, call, exact address, landmark hidden; approx locality & distance visible; no Maps key error box
+    expect(find.text('+917676426530'), findsNothing);
+    expect(find.text('12 Main Rd, Parangipete, Manglore'), findsNothing);
+    expect(find.textContaining('Blue gate'), findsNothing);
+    expect(find.byIcon(Icons.copy_outlined), findsNothing);
+    expect(find.byIcon(Icons.call), findsNothing);
+    expect(find.text('Call customer'), findsNothing);
+    expect(find.text('Open in Google Maps'), findsNothing);
+    expect(find.text('Area: Manglore'), findsOneWidget);
+    expect(find.textContaining('Approximate distance:'), findsOneWidget);
+    expect(
+      find.text('Phone number is shown after you accept the job'),
+      findsOneWidget,
+    );
+    expect(find.text('Google Maps key not configured'), findsNothing);
+    expect(find.textContaining('--dart-define'), findsNothing);
+    expect(find.byTooltip('Chat'), findsOneWidget);
+
+    // 2. Accept -> Accepted state: exact work address, landmark, distance, navigation, live-sharing banner, phone & call/copy actions visible immediately
+    expect(find.text('Requested'), findsOneWidget);
+    await tester.ensureVisible(find.text('Accept'));
+    await tester.tap(find.text('Accept'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Accepted'), findsOneWidget);
+    expect(find.text('12 Main Rd, Parangipete, Manglore'), findsOneWidget);
+    expect(find.textContaining('Blue gate'), findsOneWidget);
+    expect(find.text('Open in Google Maps'), findsOneWidget);
+    expect(
+      find.text(
+          'Your live location is shared with the customer until the job is completed'),
+      findsOneWidget,
+    );
+    expect(find.text('+917676426530'), findsOneWidget);
+    expect(find.byIcon(Icons.copy_outlined), findsOneWidget);
+    expect(find.byIcon(Icons.call), findsAtLeastNWidgets(1));
+    expect(find.text('Call customer'), findsOneWidget);
+    expect(
+      find.text('Phone number is shown after you accept the job'),
+      findsNothing,
+    );
+
+    // 3. Start trip -> OnTheWay -> I've arrived -> Arrived: exact location, sharing notice & phone stay visible
+    await Scrollable.ensureVisible(
+      tester.element(find.text('Start trip')),
+      alignment: 0.3,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Start trip'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('On the way'), findsOneWidget);
+    expect(find.text('+917676426530'), findsOneWidget);
+    expect(find.text('Call customer'), findsOneWidget);
+
+    await tester.pump(const Duration(seconds: 5));
+    await Scrollable.ensureVisible(
+      tester.element(find.text("I've arrived")),
+      alignment: 0.3,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text("I've arrived"));
+    await tester.pumpAndSettle();
+    expect(find.text('Arrived'), findsOneWidget);
+    expect(find.text('12 Main Rd, Parangipete, Manglore'), findsOneWidget);
+    expect(find.text('+917676426530'), findsOneWidget);
+    expect(find.text('Call customer'), findsOneWidget);
+
+    // 4. Mark complete -> Completed: phone, copy, call, exact address, landmark, live-sharing notice & directions disappear immediately
+    await Scrollable.ensureVisible(
+      tester.element(find.text('Mark complete')),
+      alignment: 0.3,
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Mark complete'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Completed'), findsOneWidget);
+    expect(find.text('+917676426530'), findsNothing);
+    expect(find.text('12 Main Rd, Parangipete, Manglore'), findsNothing);
+    expect(find.textContaining('Blue gate'), findsNothing);
+    expect(find.text('Open in Google Maps'), findsNothing);
+    expect(
+      find.text(
+          'Your live location is shared with the customer until the job is completed'),
+      findsNothing,
+    );
+    expect(find.byIcon(Icons.copy_outlined), findsNothing);
+    expect(find.byIcon(Icons.call), findsNothing);
+    expect(find.text('Call customer'), findsNothing);
+    expect(
+      find.text('Customer phone & location hidden for closed requests.'),
+      findsOneWidget,
+    );
+    expect(find.byTooltip('Chat'), findsOneWidget);
+
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }
@@ -801,6 +1010,9 @@ const List<int> _transparentImage = <int>[
 ];
 
 class _FakeWorkerService implements WorkerService {
+  _FakeWorkerService({WorkerProfileModel? initialProfile})
+      : _myProfile = initialProfile;
+
   WorkerProfileModel? _myProfile;
 
   @override
@@ -875,10 +1087,25 @@ class _FakeBookingService implements BookingService {
     required String description,
     required String preferredDate,
     required String preferredTime,
-    required double customerLat,
-    required double customerLng,
+    double? workLat,
+    double? workLng,
+    String? workAddress,
+    String? workLandmark,
+    double? customerLat,
+    double? customerLng,
     String? serviceAddress,
     bool consentShared = true,
+  }) async {
+    throw const ApiException('Not implemented in stub');
+  }
+
+  @override
+  Future<BookingModel> updateWorkLocation({
+    required int bookingId,
+    required double workLat,
+    required double workLng,
+    required String workAddress,
+    String? workLandmark,
   }) async {
     throw const ApiException('Not implemented in stub');
   }
@@ -896,6 +1123,9 @@ class _FakeBookingService implements BookingService {
       workerPhone: '+919876543210',
       workerLat: 12.976,
       workerLng: 77.599,
+      workLat: 12.9716,
+      workLng: 77.5946,
+      workAddress: '12 MG Road, Bangalore',
       customerLat: 12.9716,
       customerLng: 77.5946,
       updatedAt: DateTime(2026),
@@ -915,8 +1145,101 @@ class _FakeBookingService implements BookingService {
     required int bookingId,
     required double workerLat,
     required double workerLng,
+    double? workerHeading,
   }) async {
     return getTracking(bookingId);
+  }
+}
+
+class _FakeGoogleMapsApiService extends GoogleMapsApiService {
+  @override
+  Future<PlaceDetailsResult?> forwardGeocode(String address) async {
+    final clean = address.trim().toLowerCase();
+    if (clean.contains('unknown')) return null;
+    if (clean.contains('padil')) {
+      return const PlaceDetailsResult(
+        lat: 12.8741,
+        lng: 74.8853,
+        formattedAddress: 'Padil, Mangalore, Karnataka',
+      );
+    }
+    return PlaceDetailsResult(
+      lat: 12.9716,
+      lng: 77.5946,
+      formattedAddress: address.trim(),
+    );
+  }
+
+  @override
+  Future<String?> reverseGeocode(double lat, double lng) async =>
+      '12 MG Road, Bangalore';
+
+  @override
+  Future<DirectionsRouteResult> getDirectionsRoute({
+    required double originLat,
+    required double originLng,
+    required double destLat,
+    required double destLng,
+  }) async {
+    final km = calculateDistanceKm(originLat, originLng, destLat, destLng);
+    return DirectionsRouteResult(
+      points: [AppLatLng(originLat, originLng), AppLatLng(destLat, destLng)],
+      distanceKm: km,
+      durationText: '${((km / 25.0) * 60).ceil().clamp(1, 180)} min',
+      isFallback: true,
+    );
+  }
+}
+
+class _StatefulBookingService extends _FakeBookingService {
+  String _status = 'Requested';
+
+  BookingModel _current() {
+    final isPending = _status == 'Requested';
+    final isExact =
+        _status == 'Accepted' || _status == 'OnTheWay' || _status == 'Arrived';
+    final isOpen = isPending || isExact;
+    return BookingModel(
+      id: 99,
+      customerId: 2,
+      workerProfileId: 1,
+      workerUserId: 1,
+      customerName: 'Prasanna Madhav Naik',
+      customerPhone: isExact ? '+917676426530' : null,
+      workerName: 'Sarah',
+      workerProfession: 'Painter',
+      workerRating: 4.9,
+      serviceType: 'Painter',
+      description: 'painting',
+      preferredDate: 'Tomorrow',
+      preferredTime: '10:00 AM',
+      serviceAddress: isExact ? '12 Main Rd, Parangipete, Manglore' : null,
+      workAddress: isExact ? '12 Main Rd, Parangipete, Manglore' : null,
+      workLandmark: isExact ? 'Blue gate' : null,
+      workLocality: isOpen ? 'Manglore' : null,
+      workLat: isExact ? 12.8700 : null,
+      workLng: isExact ? 74.9300 : null,
+      approxLat: isOpen ? 12.8725 : null,
+      approxLng: isOpen ? 74.9325 : null,
+      distanceKm: isOpen ? 263.1 : null,
+      status: _status,
+      customerLat: isExact ? 12.8700 : null,
+      customerLng: isExact ? 74.9300 : null,
+      createdAt: DateTime(2026),
+      updatedAt: DateTime(2026),
+    );
+  }
+
+  @override
+  Future<List<BookingModel>> getMyBookings() async => [_current()];
+
+  @override
+  Future<BookingModel> updateStatus({
+    required int bookingId,
+    required String status,
+  }) async {
+    _status = status;
+    return _current();
   }
 }
 

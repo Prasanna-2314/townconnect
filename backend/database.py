@@ -84,8 +84,16 @@ def init_db() -> None:
                 "service_address": "VARCHAR(255)",
                 "customer_lat": "FLOAT",
                 "customer_lng": "FLOAT",
+                "work_lat": "FLOAT",
+                "work_lng": "FLOAT",
+                "work_address": "VARCHAR(255)",
+                "work_landmark": "VARCHAR(255)",
+                "work_locality": "VARCHAR(120)",
+                "work_location_updated_at": "TIMESTAMP",
                 "worker_lat": "FLOAT",
                 "worker_lng": "FLOAT",
+                "worker_heading": "FLOAT",
+                "worker_location_updated_at": "TIMESTAMP",
                 "created_at": "TIMESTAMP",
                 "updated_at": "TIMESTAMP",
             }
@@ -93,6 +101,15 @@ def init_db() -> None:
                 for col_name, col_type in alter_booking_cols.items():
                     if col_name not in booking_cols:
                         conn.execute(text(f"ALTER TABLE bookings ADD COLUMN {col_name} {col_type}"))
+                conn.execute(
+                    text(
+                        "UPDATE bookings SET "
+                        "work_lat = COALESCE(work_lat, customer_lat), "
+                        "work_lng = COALESCE(work_lng, customer_lng), "
+                        "work_address = COALESCE(work_address, service_address) "
+                        "WHERE work_lat IS NULL OR work_lng IS NULL OR work_address IS NULL"
+                    )
+                )
 
     Base.metadata.create_all(bind=engine)
 

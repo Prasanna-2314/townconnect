@@ -24,7 +24,9 @@ class AppMapMarker {
   final String? snippet;
   final AppMarkerColor color;
   final String? badgeLabel;
+  final bool draggable;
   final VoidCallback? onTap;
+  final ValueChanged<AppLatLng>? onDragEnd;
 
   const AppMapMarker({
     required this.id,
@@ -33,7 +35,27 @@ class AppMapMarker {
     this.snippet,
     this.color = AppMarkerColor.green,
     this.badgeLabel,
+    this.draggable = false,
     this.onTap,
+    this.onDragEnd,
+  });
+}
+
+class AppMapCircle {
+  final String id;
+  final AppLatLng center;
+  final double radiusMeters;
+  final Color fillColor;
+  final Color strokeColor;
+  final double strokeWidth;
+
+  const AppMapCircle({
+    required this.id,
+    required this.center,
+    this.radiusMeters = 500,
+    this.fillColor = const Color(0x332E7D32),
+    this.strokeColor = AppColors.primaryColor,
+    this.strokeWidth = 2.0,
   });
 }
 
@@ -52,9 +74,19 @@ class AppMapPolyline {
 }
 
 class AppMap extends StatefulWidget {
+  static bool get isMapAvailable {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.windows) {
+      return true;
+    }
+    if (AppConfig.googleMapsApiKey.trim().isEmpty) return false;
+    if (kIsWeb && !MapsLoaderState.webScriptLoaded) return false;
+    return true;
+  }
+
   final AppLatLng initialCenter;
   final double initialZoom;
   final List<AppMapMarker> markers;
+  final List<AppMapCircle> circles;
   final List<AppMapPolyline> polylines;
   final List<AppLatLng>? fitBoundsPoints;
   final ValueChanged<AppLatLng>? onTap;
@@ -66,6 +98,7 @@ class AppMap extends StatefulWidget {
     required this.initialCenter,
     this.initialZoom = 14.0,
     this.markers = const [],
+    this.circles = const [],
     this.polylines = const [],
     this.fitBoundsPoints,
     this.onTap,
@@ -226,7 +259,7 @@ class _AppMapState extends State<AppMap> {
     if (_useOsmFallback) {
       mapWidget = _buildOsmMap();
     } else if (_isGoogleKeyMissing) {
-      mapWidget = _buildMissingKeyView();
+      return const SizedBox.shrink();
     } else {
       mapWidget = _buildGoogleMap();
     }
@@ -237,71 +270,6 @@ class _AppMapState extends State<AppMap> {
     return mapWidget;
   }
 
-  Widget _buildMissingKeyView() {
-    final detail = MapsLoaderState.webLoadError ??
-        'Run with --dart-define=GOOGLE_MAPS_API_KEY=<your_key> (or set android/secrets.properties for Android).';
-    return Container(
-      width: double.infinity,
-      decoration: BoxDecoration(
-        color: Colors.grey.shade100,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.grey.shade300),
-      ),
-      padding: const EdgeInsets.all(16),
-      child: Center(
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Icon(
-                Icons.map_outlined,
-                size: 40,
-                color: AppColors.primaryColor,
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Google Maps key not configured',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 15),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                detail,
-                textAlign: TextAlign.center,
-                style: const TextStyle(
-                  fontSize: 12,
-                  color: AppColors.textSecondary,
-                ),
-              ),
-              if (widget.markers.isNotEmpty) ...[
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  alignment: WrapAlignment.center,
-                  children: widget.markers.map((m) {
-                    return ActionChip(
-                      avatar: Icon(
-                        Icons.location_on,
-                        size: 16,
-                        color: _flutterColor(m.color),
-                      ),
-                      label: Text(
-                        '${m.title} (${m.position.lat.toStringAsFixed(3)}, ${m.position.lng.toStringAsFixed(3)})',
-                        style: const TextStyle(fontSize: 11),
-                      ),
-                      onPressed: m.onTap,
-                    );
-                  }).toList(),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _buildGoogleMap() {
     final markers = widget.markers.map((m) {
       return gmaps.Marker(
@@ -309,7 +277,22 @@ class _AppMapState extends State<AppMap> {
         position: gmaps.LatLng(m.position.lat, m.position.lng),
         infoWindow: gmaps.InfoWindow(title: m.title, snippet: m.snippet),
         icon: gmaps.BitmapDescriptor.defaultMarkerWithHue(_googleHue(m.color)),
+        draggable: m.draggable,
         onTap: m.onTap,
+        onDragEnd: m.onDragEnd == null
+            ? null
+            : (pos) => m.onDragEnd!(AppLatLng(pos.latitude, pos.longitude)),
+      );
+    }).toSet();
+
+    final circles = widget.circles.map((c) {
+      return gmaps.Circle(
+        circleId: gmaps.CircleId(c.id),
+        center: gmaps.LatLng(c.center.lat, c.center.lng),
+        radius: c.radiusMeters,
+        fillColor: c.fillColor,
+        strokeColor: c.strokeColor,
+        strokeWidth: c.strokeWidth.round(),
       );
     }).toSet();
 
@@ -328,6 +311,7 @@ class _AppMapState extends State<AppMap> {
         zoom: widget.initialZoom,
       ),
       markers: markers,
+      circles: circles,
       polylines: polylines,
       myLocationEnabled: widget.myLocationEnabled,
       myLocationButtonEnabled: widget.myLocationEnabled,
@@ -361,6 +345,21 @@ class _AppMapState extends State<AppMap> {
           urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
           userAgentPackageName: 'com.villageconnect.app',
         ),
+        if (widget.circles.isNotEmpty)
+          fmap.CircleLayer(
+            circles: widget.circles
+                .map(
+                  (c) => fmap.CircleMarker(
+                    point: ll.LatLng(c.center.lat, c.center.lng),
+                    radius: c.radiusMeters,
+                    useRadiusInMeter: true,
+                    color: c.fillColor,
+                    borderColor: c.strokeColor,
+                    borderStrokeWidth: c.strokeWidth,
+                  ),
+                )
+                .toList(),
+          ),
         if (widget.polylines.isNotEmpty)
           fmap.PolylineLayer(
             polylines: widget.polylines

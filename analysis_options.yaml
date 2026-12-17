@@ -9,3 +9,4 @@ analyzer:
     - .venv/**
     - .venv312/**
     - android/**
+    - ios/**

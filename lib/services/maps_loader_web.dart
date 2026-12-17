@@ -27,7 +27,7 @@ Future<bool> ensureGoogleMapsLoadedImpl() async {
     ..defer = true
     ..setAttribute('data-vc-gmaps', 'true')
     ..src =
-        'https://maps.googleapis.com/maps/api/js?key=${Uri.encodeQueryComponent(apiKey)}';
+        'https://maps.googleapis.com/maps/api/js?key=${Uri.encodeQueryComponent(apiKey)}&libraries=places';
 
   script.onLoad.listen((web.Event _) {
     MapsLoaderState.webScriptLoaded = true;

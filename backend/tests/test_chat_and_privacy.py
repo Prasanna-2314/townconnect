@@ -308,6 +308,26 @@ def test_phone_visibility_and_tracking_privacy_rules(client_db_and_uploads):
     )
     assert missing_coords.status_code == 422
 
+    # Reject (0.0, 0.0) work location
+    assert (
+        client.post(
+            "/bookings",
+            json={
+                "worker_profile_id": wp_id,
+                "service_type": "Electrician",
+                "description": "Fan regulator",
+                "preferred_date": "Today",
+                "preferred_time": "10:00 AM",
+                "work_address": "Bad Coords",
+                "work_lat": 0.0,
+                "work_lng": 0.0,
+                "consent_shared": True,
+            },
+            headers=cust_headers,
+        ).status_code
+        == 422
+    )
+
     booking = client.post(
         "/bookings",
         json={
@@ -316,17 +336,22 @@ def test_phone_visibility_and_tracking_privacy_rules(client_db_and_uploads):
             "description": "Fan regulator faulty",
             "preferred_date": "Today",
             "preferred_time": "10:00 AM",
-            "service_address": "12 MG Road",
-            "customer_lat": 12.9716,
-            "customer_lng": 77.5946,
+            "work_address": "12 MG Road, Indiranagar, Bangalore",
+            "work_landmark": "Near Blue Gate",
+            "work_lat": 12.9716,
+            "work_lng": 77.5946,
             "consent_shared": True,
         },
         headers=cust_headers,
     ).json()
     b_id = booking["id"]
 
-    # Customer sees worker_phone, NEVER customer_phone field
+    # Customer sees worker_phone & exact work location, NEVER customer_phone field
     assert booking["worker_phone"] == "+919822222222"
+    assert booking["work_lat"] == pytest.approx(12.9716)
+    assert booking["work_lng"] == pytest.approx(77.5946)
+    assert booking["work_address"] == "12 MG Road, Indiranagar, Bangalore"
+    assert booking["work_landmark"] == "Near Blue Gate"
     assert "customer_phone" not in booking
 
     # While Requested: tracking returns NO live worker_lat/lng (None), only worker base coords
@@ -336,10 +361,27 @@ def test_phone_visibility_and_tracking_privacy_rules(client_db_and_uploads):
     assert req_track["worker_lng"] is None
     assert req_track["worker_base_lat"] == pytest.approx(12.9800)
 
-    # While Requested: worker sees customer_phone and customer_lat/lng
+    # While Requested: worker sees ONLY approx area + locality + distance, NOT exact pin/address/phone
     w_mine_req = client.get("/bookings/mine", headers=worker_headers).json()
-    assert w_mine_req[0]["customer_phone"] == "+919811111111"
-    assert w_mine_req[0]["customer_lat"] == pytest.approx(12.9716)
+    assert w_mine_req[0]["customer_phone"] is None
+    assert w_mine_req[0]["work_lat"] is None
+    assert w_mine_req[0]["work_lng"] is None
+    assert w_mine_req[0]["customer_lat"] is None
+    assert w_mine_req[0]["customer_lng"] is None
+    assert w_mine_req[0]["work_address"] is None
+    assert w_mine_req[0]["service_address"] is None
+    assert w_mine_req[0]["work_landmark"] is None
+    assert w_mine_req[0]["approx_lat"] is not None
+    assert w_mine_req[0]["approx_lng"] is not None
+    assert w_mine_req[0]["approx_lat"] != pytest.approx(12.9716, abs=1e-4)
+    assert w_mine_req[0]["work_locality"] == "Indiranagar, Bangalore"
+    assert w_mine_req[0]["distance_km"] is not None
+
+    # Worker tracking endpoint while Requested also withholds exact coords
+    w_track_req = client.get(f"/bookings/{b_id}/tracking", headers=worker_headers).json()
+    assert w_track_req["work_lat"] is None
+    assert w_track_req["work_address"] is None
+    assert w_track_req["approx_lat"] is not None
 
     # Other worker cannot post location -> 403
     assert (
@@ -361,7 +403,7 @@ def test_phone_visibility_and_tracking_privacy_rules(client_db_and_uploads):
         == 400
     )
 
-    # Accept -> Start trip -> Live tracking enabled
+    # Accept -> customer_phone & exact work_lat/lng/address/landmark visible & live tracking enabled
     assert (
         client.patch(
             f"/bookings/{b_id}/status",
@@ -370,10 +412,51 @@ def test_phone_visibility_and_tracking_privacy_rules(client_db_and_uploads):
         ).status_code
         == 200
     )
+    w_mine_acc = client.get("/bookings/mine", headers=worker_headers).json()
+    assert w_mine_acc[0]["customer_phone"] == "+919811111111"
+    assert w_mine_acc[0]["work_lat"] == pytest.approx(12.9716)
+    assert w_mine_acc[0]["work_lng"] == pytest.approx(77.5946)
+    assert w_mine_acc[0]["work_address"] == "12 MG Road, Indiranagar, Bangalore"
+    assert w_mine_acc[0]["work_landmark"] == "Near Blue Gate"
+    assert w_mine_acc[0]["work_location_updated_at"] is None
+
+    # Customer edits work location after Accepted -> worker gets updated pin & work_location_updated_at
+    # Other customer or worker cannot edit -> 403
+    assert (
+        client.patch(
+            f"/bookings/{b_id}/work-location",
+            json={
+                "work_lat": 12.9650,
+                "work_lng": 77.6100,
+                "work_address": "88 Church St, Ashoka Nagar, Bangalore",
+                "work_landmark": "Opposite Coffee House",
+            },
+            headers=worker_headers,
+        ).status_code
+        == 403
+    )
+    edit_res = client.patch(
+        f"/bookings/{b_id}/work-location",
+        json={
+            "work_lat": 12.9650,
+            "work_lng": 77.6100,
+            "work_address": "88 Church St, Ashoka Nagar, Bangalore",
+            "work_landmark": "Opposite Coffee House",
+        },
+        headers=cust_headers,
+    )
+    assert edit_res.status_code == 200
+    w_mine_edited = client.get("/bookings/mine", headers=worker_headers).json()
+    assert w_mine_edited[0]["work_lat"] == pytest.approx(12.9650)
+    assert w_mine_edited[0]["work_lng"] == pytest.approx(77.6100)
+    assert w_mine_edited[0]["work_address"] == "88 Church St, Ashoka Nagar, Bangalore"
+    assert w_mine_edited[0]["work_landmark"] == "Opposite Coffee House"
+    assert w_mine_edited[0]["work_location_updated_at"] is not None
+
     assert (
         client.patch(
             f"/bookings/{b_id}/location",
-            json={"worker_lat": 12.977, "worker_lng": 77.605},
+            json={"worker_lat": 12.977, "worker_lng": 77.605, "worker_heading": 135.5},
             headers=worker_headers,
         ).status_code
         == 200
@@ -381,8 +464,14 @@ def test_phone_visibility_and_tracking_privacy_rules(client_db_and_uploads):
     acc_track = client.get(f"/bookings/{b_id}/tracking", headers=cust_headers).json()
     assert acc_track["worker_lat"] == pytest.approx(12.977)
     assert acc_track["worker_lng"] == pytest.approx(77.605)
+    assert acc_track["worker_heading"] == pytest.approx(135.5)
+    assert acc_track["worker_location_updated_at"] is not None
+    assert acc_track["worker_location"]["lat"] == pytest.approx(12.977)
+    assert acc_track["worker_location"]["lng"] == pytest.approx(77.605)
+    assert acc_track["worker_location"]["heading"] == pytest.approx(135.5)
+    assert acc_track["work_lat"] == pytest.approx(12.9650)
 
-    # Complete -> customer_phone & location hidden from worker, live location cleared
+    # OnTheWay & Arrived keep customer_phone and exact work location visible
     assert (
         client.patch(
             f"/bookings/{b_id}/status",
@@ -391,6 +480,22 @@ def test_phone_visibility_and_tracking_privacy_rules(client_db_and_uploads):
         ).status_code
         == 200
     )
+    w_mine_otw = client.get("/bookings/mine", headers=worker_headers).json()
+    assert w_mine_otw[0]["customer_phone"] == "+919811111111"
+    assert w_mine_otw[0]["work_lat"] == pytest.approx(12.9650)
+    assert (
+        client.patch(
+            f"/bookings/{b_id}/status",
+            json={"status": "Arrived"},
+            headers=worker_headers,
+        ).status_code
+        == 200
+    )
+    w_mine_arr = client.get("/bookings/mine", headers=worker_headers).json()
+    assert w_mine_arr[0]["customer_phone"] == "+919811111111"
+    assert w_mine_arr[0]["work_address"] == "88 Church St, Ashoka Nagar, Bangalore"
+
+    # Complete -> customer_phone, exact & approx work location hidden from worker, live location cleared
     assert (
         client.patch(
             f"/bookings/{b_id}/status",
@@ -403,11 +508,19 @@ def test_phone_visibility_and_tracking_privacy_rules(client_db_and_uploads):
     assert w_mine_done[0]["customer_phone"] is None
     assert w_mine_done[0]["customer_lat"] is None
     assert w_mine_done[0]["customer_lng"] is None
+    assert w_mine_done[0]["work_lat"] is None
+    assert w_mine_done[0]["work_lng"] is None
+    assert w_mine_done[0]["approx_lat"] is None
+    assert w_mine_done[0]["work_address"] is None
+    assert w_mine_done[0]["work_landmark"] is None
     assert w_mine_done[0]["service_address"] is None
 
     done_track = client.get(f"/bookings/{b_id}/tracking", headers=cust_headers).json()
     assert done_track["worker_lat"] is None
     assert done_track["worker_lng"] is None
+    assert done_track["worker_heading"] is None
+    assert done_track["worker_location_updated_at"] is None
+    assert done_track["worker_location"] is None
 
     # Rejected booking also hides customer phone & location from worker
     b2 = client.post(

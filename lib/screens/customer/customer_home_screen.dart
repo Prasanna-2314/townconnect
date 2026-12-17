@@ -14,6 +14,7 @@ import '../../services/api_client.dart';
 import '../../widgets/app_map.dart';
 import '../../widgets/auth_guard.dart';
 import '../../widgets/phone_actions.dart';
+import '../../widgets/work_location_picker.dart';
 import '../../widgets/worker_card.dart';
 import '../booking/service_request_screen.dart';
 import '../chat/chat_screen.dart';
@@ -239,6 +240,138 @@ class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
 
   Future<void> _callWorker(String phone, String name) async {
     await launchPhoneCall(context, phone: phone, label: name);
+  }
+
+  Future<void> _editWorkLocation(BookingModel booking) async {
+    final pickerKey = GlobalKey<WorkLocationPickerState>();
+    WorkLocationValue? draft = booking.hasExactWorkLocation
+        ? WorkLocationValue(
+            lat: booking.effectiveWorkLat!,
+            lng: booking.effectiveWorkLng!,
+            address: booking.effectiveWorkAddress ?? '',
+            landmark: booking.workLandmark ?? '',
+          )
+        : null;
+    var isSaving = false;
+    String? sheetError;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheetState) {
+          return Padding(
+            padding: EdgeInsets.only(
+              left: 16,
+              right: 16,
+              top: 16,
+              bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
+            ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    'Edit Work Location',
+                    style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                  ),
+                  const SizedBox(height: 10),
+                  if (sheetError != null) ...[
+                    Text(
+                      sheetError!,
+                      style: const TextStyle(
+                        color: AppColors.errorColor,
+                        fontSize: 12,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
+                  WorkLocationPicker(
+                    key: pickerKey,
+                    initialLat: booking.effectiveWorkLat,
+                    initialLng: booking.effectiveWorkLng,
+                    initialAddress: booking.effectiveWorkAddress,
+                    initialLandmark: booking.workLandmark,
+                    onChanged: (val) => draft = val,
+                  ),
+                  const SizedBox(height: 14),
+                  ElevatedButton(
+                    onPressed: isSaving
+                        ? null
+                        : () async {
+                            setSheetState(() {
+                              isSaving = true;
+                              sheetError = null;
+                            });
+                            final current = draft ??
+                                await pickerKey.currentState
+                                    ?.ensureFreshCoordinates();
+                            if (current == null ||
+                                current.address.isEmpty ||
+                                (current.lat.abs() < 1e-6 &&
+                                    current.lng.abs() < 1e-6)) {
+                              setSheetState(() {
+                                isSaving = false;
+                                sheetError = 'Please confirm the work location';
+                              });
+                              return;
+                            }
+                            try {
+                              await ref
+                                  .read(bookingsProvider.notifier)
+                                  .updateWorkLocation(
+                                    bookingId: booking.id,
+                                    workLat: current.lat,
+                                    workLng: current.lng,
+                                    workAddress: current.address,
+                                    workLandmark: current.landmark.isEmpty
+                                        ? null
+                                        : current.landmark,
+                                  );
+                              if (ctx.mounted) {
+                                Navigator.of(ctx).pop();
+                              }
+                              if (mounted) {
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(
+                                    content: Text(
+                                      'Work location updated and worker notified.',
+                                    ),
+                                    backgroundColor: AppColors.successColor,
+                                  ),
+                                );
+                              }
+                            } on ApiException catch (e) {
+                              setSheetState(() {
+                                sheetError = e.message;
+                                isSaving = false;
+                              });
+                            } catch (e) {
+                              setSheetState(() {
+                                sheetError = 'Could not update location: $e';
+                                isSaving = false;
+                              });
+                            }
+                          },
+                    child: isSaving
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                            ),
+                          )
+                        : const Text('Save Work Location'),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 
   Future<void> _cancelBooking(BookingModel booking) async {
@@ -1153,20 +1286,22 @@ class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
 
         return Column(
           children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(16),
-              child: AppMap(
-                height: 360,
-                initialCenter: center,
-                initialZoom: 13.0,
-                markers: markers,
-                fitBoundsPoints: withCoords
-                    .map((w) => AppLatLng(w.latitude!, w.longitude!))
-                    .toList(),
-                myLocationEnabled: true,
+            if (AppMap.isMapAvailable) ...[
+              ClipRRect(
+                borderRadius: BorderRadius.circular(16),
+                child: AppMap(
+                  height: 360,
+                  initialCenter: center,
+                  initialZoom: 13.0,
+                  markers: markers,
+                  fitBoundsPoints: withCoords
+                      .map((w) => AppLatLng(w.latitude!, w.longitude!))
+                      .toList(),
+                  myLocationEnabled: true,
+                ),
               ),
-            ),
-            const SizedBox(height: 12),
+              const SizedBox(height: 12),
+            ],
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
@@ -1501,11 +1636,20 @@ class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
                       b.description,
                       style: const TextStyle(color: AppColors.textSecondary),
                     ),
-                    if (b.serviceAddress != null &&
-                        b.serviceAddress!.trim().isNotEmpty) ...[
+                    if ((b.effectiveWorkAddress ?? '').trim().isNotEmpty) ...[
                       const SizedBox(height: 6),
                       Text(
-                        'Address: ${b.serviceAddress}',
+                        'Work Address: ${b.effectiveWorkAddress}',
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                    ],
+                    if ((b.workLandmark ?? '').trim().isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        'Landmark: ${b.workLandmark}',
                         style: const TextStyle(
                           fontSize: 12,
                           color: AppColors.textSecondary,
@@ -1530,6 +1674,13 @@ class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
                             onPressed: () => _openTrackingMap(b.id),
                             icon: const Icon(Icons.map_outlined, size: 16),
                             label: const Text('Track'),
+                          ),
+                        if (b.isActiveForCustomer)
+                          OutlinedButton.icon(
+                            onPressed: () => _editWorkLocation(b),
+                            icon: const Icon(Icons.edit_location_alt_outlined,
+                                size: 16),
+                            label: const Text('Edit location'),
                           ),
                         OutlinedButton.icon(
                           onPressed: _openingChatIds.contains(b.id)

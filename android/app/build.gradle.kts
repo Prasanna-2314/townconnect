@@ -1,3 +1,4 @@
+import java.util.Base64
 import java.util.Properties
 
 plugins {
@@ -5,6 +6,24 @@ plugins {
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
+
+val dartDefineValues: Map<String, String> =
+    if (project.hasProperty("dart-defines")) {
+        project.property("dart-defines").toString()
+            .split(",")
+            .mapNotNull { encoded ->
+                runCatching {
+                    String(Base64.getDecoder().decode(encoded))
+                }.getOrNull()
+            }
+            .mapNotNull { entry ->
+                val idx = entry.indexOf('=')
+                if (idx > 0) entry.substring(0, idx) to entry.substring(idx + 1) else null
+            }
+            .toMap()
+    } else {
+        emptyMap()
+    }
 
 val mapsSecrets = Properties().apply {
     val secretsFile = rootProject.file("secrets.properties")
@@ -15,7 +34,11 @@ val mapsSecrets = Properties().apply {
         localPropsFile.inputStream().use { load(it) }
     }
 }
-val resolvedMapsKey: String = mapsSecrets.getProperty("MAPS_API_KEY", "")
+val resolvedMapsKey: String = (
+    dartDefineValues["GOOGLE_MAPS_API_KEY"]?.takeIf { it.isNotBlank() }
+        ?: mapsSecrets.getProperty("GOOGLE_MAPS_API_KEY", "").takeIf { it.isNotBlank() }
+        ?: mapsSecrets.getProperty("MAPS_API_KEY", "")
+    )
 
 android {
     namespace = "com.example.village_connect"

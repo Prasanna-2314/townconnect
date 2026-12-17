@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:geolocator/geolocator.dart';
@@ -14,11 +15,13 @@ import '../../providers/auth_provider.dart';
 import '../../providers/chat_providers.dart';
 import '../../providers/service_flow_providers.dart';
 import '../../services/api_client.dart';
+import '../../services/google_maps_api_service.dart';
 import '../../widgets/app_map.dart';
 import '../../widgets/auth_guard.dart';
 import '../../widgets/phone_actions.dart';
 import '../chat/chat_screen.dart';
 import 'edit_work_profile_screen.dart';
+import 'worker_job_detail_screen.dart';
 
 class WorkerHomeScreen extends ConsumerStatefulWidget {
   const WorkerHomeScreen({super.key});
@@ -37,28 +40,115 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
   final Set<int> _pausedSharingBookingIds = <int>{};
 
   Timer? _locationTimer;
+  StreamSubscription<Position>? _positionStreamSub;
   bool _isSendingLocation = false;
-  final Map<int, ({double lat, double lng})> _simulatedPositions = {};
+  AppLatLng? _workerLivePos;
+  double? _workerHeading;
+  bool _locationPermissionDenied = false;
+  final Map<int, DirectionsRouteResult> _routesByBookingId = {};
+  final Map<int, String> _routeKeyByBookingId = {};
+  final Map<int, DateTime?> _seenWorkLocUpdates = {};
+  final Map<int, String> _lastKnownAddresses = {};
+
+  @override
+  void initState() {
+    super.initState();
+    _resolveWorkerInitialGps();
+  }
 
   @override
   void dispose() {
     _locationTimer?.cancel();
+    _positionStreamSub?.cancel();
     super.dispose();
+  }
+
+  LocationSettings _buildTrackingSettings() {
+    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+      return AndroidSettings(
+        accuracy: LocationAccuracy.high,
+        distanceFilter: 20,
+        intervalDuration: const Duration(seconds: 6),
+        foregroundNotificationConfig: const ForegroundNotificationConfig(
+          notificationTitle: 'VillageConnect Live Location',
+          notificationText:
+              'Your live location is shared with the customer until the job is completed',
+          enableWakeLock: true,
+        ),
+      );
+    }
+    return const LocationSettings(
+      accuracy: LocationAccuracy.high,
+      distanceFilter: 20,
+    );
+  }
+
+  Future<void> _resolveWorkerInitialGps() async {
+    try {
+      final enabled = await Geolocator.isLocationServiceEnabled();
+      if (!enabled) {
+        if (!mounted) return;
+        setState(() => _locationPermissionDenied = true);
+        return;
+      }
+      var permission = await Geolocator.checkPermission();
+      if (permission == LocationPermission.denied) {
+        permission = await Geolocator.requestPermission();
+      }
+      if (permission != LocationPermission.always &&
+          permission != LocationPermission.whileInUse) {
+        if (!mounted) return;
+        setState(() => _locationPermissionDenied = true);
+        return;
+      }
+      final pos = await Geolocator.getCurrentPosition(
+        desiredAccuracy: LocationAccuracy.high,
+        timeLimit: const Duration(seconds: 4),
+      );
+      if (!mounted) return;
+      setState(() {
+        _workerLivePos = AppLatLng(pos.latitude, pos.longitude);
+        _workerHeading = pos.heading >= 0 ? pos.heading : null;
+        _locationPermissionDenied = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _locationPermissionDenied = true);
+    }
   }
 
   void _syncLocationTimer(List<BookingModel> bookings) {
     final hasActiveUnpausedTrip = bookings.any(
-      (b) =>
-          b.status == 'OnTheWay' && !_pausedSharingBookingIds.contains(b.id),
+      (b) => b.isTrackable && !_pausedSharingBookingIds.contains(b.id),
     );
-    if (hasActiveUnpausedTrip && _locationTimer == null) {
-      _locationTimer = Timer.periodic(
-        const Duration(seconds: 5),
+    if (hasActiveUnpausedTrip) {
+      _locationTimer ??= Timer.periodic(
+        const Duration(seconds: 7),
         (_) => _pushLocationForActiveTrips(),
       );
-    } else if (!hasActiveUnpausedTrip && _locationTimer != null) {
+      if (_positionStreamSub == null && !_locationPermissionDenied) {
+        try {
+          _positionStreamSub = Geolocator.getPositionStream(
+            locationSettings: _buildTrackingSettings(),
+          ).listen(
+            (pos) {
+              if (!mounted) return;
+              setState(() {
+                _workerLivePos = AppLatLng(pos.latitude, pos.longitude);
+                _workerHeading = pos.heading >= 0 ? pos.heading : null;
+                _locationPermissionDenied = false;
+              });
+              _pushLocationForActiveTrips();
+            },
+            onError: (_) {},
+          );
+        } catch (_) {}
+      }
+    } else {
       _locationTimer?.cancel();
       _locationTimer = null;
+      _positionStreamSub?.cancel();
+      _positionStreamSub = null;
     }
   }
 
@@ -67,6 +157,8 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
       _pausedSharingBookingIds.add(bookingId);
       _locationTimer?.cancel();
       _locationTimer = null;
+      _positionStreamSub?.cancel();
+      _positionStreamSub = null;
     });
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Stopped sharing live location.')),
@@ -80,7 +172,8 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
     _pushLocationForActiveTrips(onlyBookingId: bookingId);
   }
 
-  Future<({double lat, double lng})?> _tryCurrentGpsPosition() async {
+  Future<({double lat, double lng, double? heading})?>
+      _tryCurrentGpsPosition() async {
     try {
       final enabled = await Geolocator.isLocationServiceEnabled();
       if (!enabled) return null;
@@ -90,42 +183,25 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
         return null;
       }
       final pos = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.medium,
-        timeLimit: const Duration(seconds: 3),
+        desiredAccuracy: LocationAccuracy.high,
+        timeLimit: const Duration(seconds: 4),
       );
-      return (lat: pos.latitude, lng: pos.longitude);
+      return (
+        lat: pos.latitude,
+        lng: pos.longitude,
+        heading: pos.heading >= 0 ? pos.heading : null,
+      );
     } catch (_) {
       return null;
     }
   }
 
-  ({double lat, double lng}) _nextSimulatedPoint(
-    BookingModel booking,
-    WorkerProfileModel? profile,
-  ) {
-    final targetLat = booking.customerLat ?? 12.9716;
-    final targetLng = booking.customerLng ?? 77.5946;
-    final prev = _simulatedPositions[booking.id];
-    final currentLat =
-        prev?.lat ?? booking.workerLat ?? profile?.locationLat ?? (targetLat + 0.012);
-    final currentLng =
-        prev?.lng ?? booking.workerLng ?? profile?.locationLng ?? (targetLng + 0.012);
-
-    // Move ~18% closer each tick so map markers visibly advance without overshooting.
-    final nextLat = currentLat + (targetLat - currentLat) * 0.18;
-    final nextLng = currentLng + (targetLng - currentLng) * 0.18;
-    final next = (lat: nextLat, lng: nextLng);
-    _simulatedPositions[booking.id] = next;
-    return next;
-  }
-
   Future<void> _pushLocationForActiveTrips({int? onlyBookingId}) async {
     if (!mounted || _isSendingLocation) return;
     final bookings = ref.read(bookingsProvider).valueOrNull ?? const [];
-    final profile = ref.read(myWorkerProfileProvider).valueOrNull;
     final activeTrips = bookings.where(
       (b) =>
-          b.status == 'OnTheWay' &&
+          b.isTrackable &&
           !_pausedSharingBookingIds.contains(b.id) &&
           (onlyBookingId == null || b.id == onlyBookingId),
     );
@@ -134,16 +210,33 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
     _isSendingLocation = true;
     try {
       final gps = await _tryCurrentGpsPosition();
+      if (gps != null && mounted) {
+        setState(() {
+          _workerLivePos = AppLatLng(gps.lat, gps.lng);
+          _workerHeading = gps.heading;
+          _locationPermissionDenied = false;
+        });
+      }
+      final coords = gps ??
+          (_workerLivePos != null
+              ? (
+                  lat: _workerLivePos!.lat,
+                  lng: _workerLivePos!.lng,
+                  heading: _workerHeading,
+                )
+              : null);
+      if (coords == null) return;
+
       for (final booking in activeTrips) {
-        final coords = gps ?? _nextSimulatedPoint(booking, profile);
         try {
           await ref.read(bookingsProvider.notifier).pushWorkerLocation(
                 bookingId: booking.id,
                 workerLat: coords.lat,
                 workerLng: coords.lng,
+                workerHeading: coords.heading,
               );
         } catch (_) {
-          // Next 5s tick will retry automatically.
+          // Next tick will retry automatically.
         }
       }
     } finally {
@@ -227,20 +320,18 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
   Future<void> _updateBookingStatus(BookingModel booking, String status) async {
     setState(() => _updatingBookingIds.add(booking.id));
     try {
-      if (status == 'OnTheWay') {
+      if (status == 'Accepted' || status == 'OnTheWay') {
         _pausedSharingBookingIds.remove(booking.id);
       }
       final updated = await ref
           .read(bookingsProvider.notifier)
           .updateStatus(bookingId: booking.id, status: status);
-      if (status == 'OnTheWay') {
+      if (status == 'Accepted' || status == 'OnTheWay') {
         await _pushLocationForActiveTrips(onlyBookingId: updated.id);
-      } else if (status == 'Arrived' ||
-          status == 'Completed' ||
+      } else if (status == 'Completed' ||
           status == 'Rejected' ||
           status == 'Cancelled') {
         _pausedSharingBookingIds.remove(booking.id);
-        _simulatedPositions.remove(booking.id);
       }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -333,6 +424,28 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
     final unreadMessagesCount = ref.watch(unreadCountProvider);
     final bookings = bookingsAsync.valueOrNull ?? const <BookingModel>[];
     _syncLocationTimer(bookings);
+    for (final b in bookings) {
+      if (b.showExactWorkLocation && b.workLocationUpdatedAt != null) {
+        final prev = _seenWorkLocUpdates[b.id];
+        if (!_seenWorkLocUpdates.containsKey(b.id)) {
+          _seenWorkLocUpdates[b.id] = b.workLocationUpdatedAt;
+        } else if (prev == null || b.workLocationUpdatedAt!.isAfter(prev)) {
+          _seenWorkLocUpdates[b.id] = b.workLocationUpdatedAt;
+          _routeKeyByBookingId.remove(b.id);
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Work location updated for job #${b.id}. Pin and route refreshed.',
+                ),
+                backgroundColor: Colors.orange,
+              ),
+            );
+          });
+        }
+      }
+    }
 
     final pendingCount =
         bookings.where((b) => b.status == 'Requested').length;
@@ -753,21 +866,30 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  Text(
-                    'Profile completion: $pct%',
-                    style: const TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  if (profile.serviceArea.isNotEmpty)
-                    Text(
-                      '${profile.serviceArea} (${profile.serviceRadiusKm} km)',
+                  Flexible(
+                    child: Text(
+                      'Profile completion: $pct%',
+                      overflow: TextOverflow.ellipsis,
                       style: const TextStyle(
                         fontSize: 12,
-                        color: AppColors.textSecondary,
+                        fontWeight: FontWeight.w600,
                       ),
                     ),
+                  ),
+                  if (profile.serviceArea.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        '${profile.serviceArea} (${profile.serviceRadiusKm} km)',
+                        textAlign: TextAlign.end,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: AppColors.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
                 ],
               ),
               const SizedBox(height: 6),
@@ -839,7 +961,31 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
                   }).toList(),
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
+              if (_locationPermissionDenied)
+                Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.shade50,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.amber.shade200),
+                  ),
+                  child: const Row(
+                    children: [
+                      Icon(Icons.location_off_outlined,
+                          size: 16, color: Colors.orange),
+                      SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Location permission denied — calculating distance from your saved base. Open in Google Maps still works.',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              const SizedBox(height: 4),
               if (filtered.isEmpty)
                 _buildEmptyStateCard(
                   icon: Icons.assignment_outlined,
@@ -908,12 +1054,16 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
                   ),
                 ),
               ),
-              const Spacer(),
-              Text(
-                '${booking.preferredDate} • ${booking.preferredTime}',
-                style: const TextStyle(
-                  fontSize: 12,
-                  color: AppColors.textSecondary,
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '${booking.preferredDate} • ${booking.preferredTime}',
+                  textAlign: TextAlign.end,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSecondary,
+                  ),
                 ),
               ),
             ],
@@ -958,7 +1108,7 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
               ),
             ],
           ),
-          if (booking.isActiveForContact &&
+          if (canShowCustomerPhone(booking.status) &&
               (booking.customerPhone ?? '').trim().isNotEmpty) ...[
             const SizedBox(height: 4),
             PhoneActionRow(
@@ -966,7 +1116,15 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
               contactLabel: booking.customerName,
               compact: true,
             ),
-          ] else if (!booking.isActiveForContact)
+          ] else if (booking.status == 'Requested')
+            const Padding(
+              padding: EdgeInsets.only(bottom: 6),
+              child: Text(
+                'Phone number is shown after you accept the job',
+                style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+              ),
+            )
+          else if (!booking.isActiveForContact)
             const Padding(
               padding: EdgeInsets.only(bottom: 6),
               child: Text(
@@ -974,18 +1132,83 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
                 style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
               ),
             ),
-          if (booking.serviceAddress != null &&
-              booking.serviceAddress!.trim().isNotEmpty)
+          if (booking.showExactWorkLocation &&
+              (booking.effectiveWorkAddress ?? '').trim().isNotEmpty) ...[
+            Builder(
+              builder: (_) {
+                _lastKnownAddresses[booking.id] =
+                    booking.effectiveWorkAddress!.trim();
+                return const SizedBox.shrink();
+              },
+            ),
             Padding(
-              padding: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.only(bottom: 4),
               child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Icon(Icons.location_on_outlined,
+                      size: 16, color: AppColors.primaryColor),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      booking.effectiveWorkAddress!,
+                      style: const TextStyle(
+                        fontSize: 13,
+                        color: AppColors.textPrimary,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if ((booking.workLandmark ?? '').trim().isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8, left: 22),
+                child: Text(
+                  'Landmark: ${booking.workLandmark!}',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+              )
+            else
+              const SizedBox(height: 4),
+            if (booking.workLocationUpdatedAt != null)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: Colors.orange.shade50,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: Colors.orange.shade200),
+                  ),
+                  child: const Text(
+                    'Work location updated by customer',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.deepOrange,
+                    ),
+                  ),
+                ),
+              ),
+          ] else if (booking.status == 'Requested') ...[
+            Padding(
+              padding: const EdgeInsets.only(bottom: 4),
+              child: Row(
+                children: [
+                  const Icon(Icons.location_searching,
                       size: 16, color: AppColors.textSecondary),
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      booking.serviceAddress!,
+                      (booking.workLocality ?? '').trim().isNotEmpty
+                          ? 'Area: ${booking.workLocality}'
+                          : 'Approximate neighborhood only',
                       style: const TextStyle(
                         fontSize: 13,
                         color: AppColors.textSecondary,
@@ -995,13 +1218,37 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
                 ],
               ),
             ),
+            const Padding(
+              padding: EdgeInsets.only(bottom: 8),
+              child: Text(
+                'Exact pin, address & landmark unlock after you accept.',
+                style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+              ),
+            ),
+          ],
           if (booking.isActiveForContact &&
-              booking.customerLat != null &&
-              booking.customerLng != null) ...[
+              (booking.showExactWorkLocation ||
+                  (booking.status == 'Requested' && booking.hasApproxArea) ||
+                  booking.distanceKm != null)) ...[
             _buildStaticCustomerLocationPreview(booking),
             const SizedBox(height: 10),
           ],
-          if (booking.status == 'OnTheWay')
+          Align(
+            alignment: Alignment.centerRight,
+            child: TextButton.icon(
+              onPressed: () {
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => WorkerJobDetailScreen(bookingId: booking.id),
+                  ),
+                );
+              },
+              icon: const Icon(Icons.open_in_new, size: 16),
+              label: const Text('Job Details & Route'),
+            ),
+          ),
+          if (booking.isTrackable)
             _buildLiveSharingBanner(booking.id),
           if (booking.status == 'Requested') ...[
             const SizedBox(height: 8),
@@ -1189,19 +1436,118 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
     );
   }
 
+  void _maybeFetchRouteForCard(
+    BookingModel booking,
+    AppLatLng? workerOrigin,
+  ) {
+    final dest = getJobDestination(booking);
+    if (!booking.showExactWorkLocation || workerOrigin == null || dest == null) {
+      return;
+    }
+    final key =
+        '${workerOrigin.lat.toStringAsFixed(3)},${workerOrigin.lng.toStringAsFixed(3)}->'
+        '${dest.lat.toStringAsFixed(3)},${dest.lng.toStringAsFixed(3)}';
+    if (_routeKeyByBookingId[booking.id] == key) return;
+    _routeKeyByBookingId[booking.id] = key;
+
+    ref
+        .read(googleMapsApiServiceProvider)
+        .getDirectionsRoute(
+          originLat: workerOrigin.lat,
+          originLng: workerOrigin.lng,
+          destLat: dest.lat,
+          destLng: dest.lng,
+        )
+        .then((res) {
+      if (!mounted) return;
+      setState(() => _routesByBookingId[booking.id] = res);
+    });
+  }
+
   Widget _buildStaticCustomerLocationPreview(BookingModel booking) {
     final profile = ref.read(myWorkerProfileProvider).valueOrNull;
-    final customerLat = booking.customerLat!;
-    final customerLng = booking.customerLng!;
-    final distanceKm = (profile?.locationLat != null &&
-            profile?.locationLng != null)
-        ? calculateDistanceKm(
-            profile!.locationLat!,
-            profile.locationLng!,
-            customerLat,
-            customerLng,
-          )
-        : null;
+    final workerOrigin = _workerLivePos ??
+        ((profile?.locationLat != null && profile?.locationLng != null)
+            ? AppLatLng(profile!.locationLat!, profile.locationLng!)
+            : null);
+
+    final isPending = booking.status == 'Requested';
+    final isExact = booking.showExactWorkLocation;
+    final dest = isExact ? getJobDestination(booking) : null;
+    final targetLat = dest?.lat ?? (isPending ? booking.approxLat : null);
+    final targetLng = dest?.lng ?? (isPending ? booking.approxLng : null);
+
+    if (isExact) {
+      _maybeFetchRouteForCard(booking, workerOrigin);
+    }
+
+    final route = isExact ? _routesByBookingId[booking.id] : null;
+    final distanceKm = route?.distanceKm ??
+        ((workerOrigin != null && targetLat != null && targetLng != null)
+            ? calculateDistanceKm(
+                workerOrigin.lat,
+                workerOrigin.lng,
+                targetLat,
+                targetLng,
+              )
+            : booking.distanceKm);
+
+    final hasMapCoords = dest != null || (isPending && booking.hasApproxArea);
+    final mapCenter = (targetLat != null && targetLng != null)
+        ? AppLatLng(targetLat, targetLng)
+        : const AppLatLng(12.9716, 77.5946);
+
+    final markers = <AppMapMarker>[
+      if (dest != null)
+        AppMapMarker(
+          id: 'work_pin_${booking.id}',
+          position: AppLatLng(dest.lat, dest.lng),
+          title: 'Work Location',
+          snippet: dest.address ?? _lastKnownAddresses[booking.id],
+          color: AppMarkerColor.red,
+        ),
+      if (isExact && workerOrigin != null)
+        AppMapMarker(
+          id: 'worker_pos_${booking.id}',
+          position: workerOrigin,
+          title: 'Your Location',
+          color: AppMarkerColor.green,
+          badgeLabel: 'Y',
+        ),
+    ];
+
+    final circles = <AppMapCircle>[
+      if (isPending && booking.hasApproxArea)
+        AppMapCircle(
+          id: 'approx_${booking.id}',
+          center: AppLatLng(booking.approxLat!, booking.approxLng!),
+          radiusMeters: 500,
+        ),
+    ];
+
+    final routePoints = (route != null && route.points.length >= 2)
+        ? route.points
+        : [
+            if (workerOrigin != null) workerOrigin,
+            if (dest != null) AppLatLng(dest.lat, dest.lng),
+          ];
+
+    final polylines = <AppMapPolyline>[
+      if (isExact && workerOrigin != null && routePoints.length >= 2)
+        AppMapPolyline(
+          id: 'route_${booking.id}',
+          points: routePoints,
+          color: AppColors.primaryColor,
+          width: 4.0,
+        ),
+    ];
+
+    final fitPoints = <AppLatLng>[
+      if (dest != null) AppLatLng(dest.lat, dest.lng),
+      if (isExact && workerOrigin != null) workerOrigin,
+      if (isPending && booking.hasApproxArea)
+        AppLatLng(booking.approxLat!, booking.approxLng!),
+    ];
 
     return Container(
       padding: const EdgeInsets.all(10),
@@ -1213,30 +1559,31 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          ClipRRect(
-            borderRadius: BorderRadius.circular(10),
-            child: AppMap(
-              height: 150,
-              initialCenter: AppLatLng(customerLat, customerLng),
-              initialZoom: 15.0,
-              markers: [
-                AppMapMarker(
-                  id: 'cust_static_${booking.id}',
-                  position: AppLatLng(customerLat, customerLng),
-                  title: booking.customerName.isEmpty
-                      ? 'Customer location'
-                      : booking.customerName,
-                  color: AppMarkerColor.blue,
-                ),
-              ],
+          if (AppMap.isMapAvailable && hasMapCoords) ...[
+            ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: AppMap(
+                height: 155,
+                initialCenter: mapCenter,
+                initialZoom: isPending ? 14.0 : 14.5,
+                markers: markers,
+                circles: circles,
+                polylines: polylines,
+                fitBoundsPoints: fitPoints,
+                myLocationEnabled: isExact && !_locationPermissionDenied,
+              ),
             ),
-          ),
-          const SizedBox(height: 8),
+            const SizedBox(height: 8),
+          ],
           if (distanceKm != null)
             Padding(
               padding: const EdgeInsets.only(bottom: 6),
               child: Text(
-                'Distance from your saved base: ${distanceKm.toStringAsFixed(1)} km',
+                isExact && route != null
+                    ? 'Distance: ${formatDistanceKm(distanceKm)} • ETA ${route.durationText}'
+                    : (isPending
+                        ? 'Approximate distance: ~${formatDistanceKm(distanceKm)}'
+                        : 'Distance: ${formatDistanceKm(distanceKm)}'),
                 style: const TextStyle(
                   fontSize: 12,
                   color: AppColors.textSecondary,
@@ -1248,16 +1595,14 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
             spacing: 8,
             runSpacing: 6,
             children: [
-              OutlinedButton.icon(
-                onPressed: () => openGoogleMapsDirections(
-                  context,
-                  destLat: customerLat,
-                  destLng: customerLng,
+              if (isExact)
+                OutlinedButton.icon(
+                  onPressed: () => openJobInGoogleMaps(context, booking),
+                  icon: const Icon(Icons.directions, size: 16),
+                  label: const Text('Open in Google Maps'),
                 ),
-                icon: const Icon(Icons.directions, size: 16),
-                label: const Text('Open in Google Maps'),
-              ),
-              if ((booking.customerPhone ?? '').trim().isNotEmpty)
+              if (canShowCustomerPhone(booking.status) &&
+                  (booking.customerPhone ?? '').trim().isNotEmpty)
                 OutlinedButton.icon(
                   onPressed: () => _callCustomer(
                     booking.customerPhone!,
@@ -1300,8 +1645,8 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
           Expanded(
             child: Text(
               isPaused
-                  ? 'Live location sharing stopped'
-                  : 'Sharing your live location with the customer',
+                  ? 'Live location sharing paused'
+                  : 'Your live location is shared with the customer until the job is completed',
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w600,

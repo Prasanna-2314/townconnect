@@ -12,11 +12,20 @@ class BookingService {
     required String description,
     required String preferredDate,
     required String preferredTime,
-    required double customerLat,
-    required double customerLng,
+    double? workLat,
+    double? workLng,
+    String? workAddress,
+    String? workLandmark,
+    double? customerLat,
+    double? customerLng,
     String? serviceAddress,
     bool consentShared = true,
   }) async {
+    final resolvedLat = workLat ?? customerLat;
+    final resolvedLng = workLng ?? customerLng;
+    final resolvedAddr = (workAddress ?? serviceAddress)?.trim();
+    final cleanedLandmark = workLandmark?.trim();
+
     final response = await _api.post(
       '/bookings',
       body: {
@@ -25,10 +34,20 @@ class BookingService {
         'description': description,
         'preferred_date': preferredDate,
         'preferred_time': preferredTime,
-        if (serviceAddress != null && serviceAddress.trim().isNotEmpty)
-          'service_address': serviceAddress.trim(),
-        'customer_lat': customerLat,
-        'customer_lng': customerLng,
+        if (resolvedAddr != null && resolvedAddr.isNotEmpty) ...{
+          'work_address': resolvedAddr,
+          'service_address': resolvedAddr,
+        },
+        if (cleanedLandmark != null && cleanedLandmark.isNotEmpty)
+          'work_landmark': cleanedLandmark,
+        if (resolvedLat != null) ...{
+          'work_lat': resolvedLat,
+          'customer_lat': resolvedLat,
+        },
+        if (resolvedLng != null) ...{
+          'work_lng': resolvedLng,
+          'customer_lng': resolvedLng,
+        },
         'consent_shared': consentShared,
       },
     );
@@ -57,16 +76,40 @@ class BookingService {
     return BookingModel.fromJson(data);
   }
 
+  Future<BookingModel> updateWorkLocation({
+    required int bookingId,
+    required double workLat,
+    required double workLng,
+    required String workAddress,
+    String? workLandmark,
+  }) async {
+    final cleanedLandmark = workLandmark?.trim();
+    final response = await _api.patch(
+      '/bookings/$bookingId/work-location',
+      body: {
+        'work_lat': workLat,
+        'work_lng': workLng,
+        'work_address': workAddress.trim(),
+        if (cleanedLandmark != null && cleanedLandmark.isNotEmpty)
+          'work_landmark': cleanedLandmark,
+      },
+    );
+    final data = _api.decodeJsonOrThrow(response) as Map<String, dynamic>;
+    return BookingModel.fromJson(data);
+  }
+
   Future<BookingTrackingModel> updateWorkerLocation({
     required int bookingId,
     required double workerLat,
     required double workerLng,
+    double? workerHeading,
   }) async {
     final response = await _api.patch(
       '/bookings/$bookingId/location',
       body: {
         'worker_lat': workerLat,
         'worker_lng': workerLng,
+        if (workerHeading != null) 'worker_heading': workerHeading,
       },
     );
     final data = _api.decodeJsonOrThrow(response) as Map<String, dynamic>;

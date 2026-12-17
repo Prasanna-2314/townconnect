@@ -290,10 +290,34 @@ class BookingCreateRequest(BaseModel):
     description: str = Field(..., min_length=3, max_length=1000)
     preferred_date: str = Field(..., min_length=1, max_length=64)
     preferred_time: str = Field(..., min_length=1, max_length=64)
+    work_address: Optional[str] = Field(default=None, max_length=255)
+    work_landmark: Optional[str] = Field(default=None, max_length=255)
+    work_lat: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
+    work_lng: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
     service_address: Optional[str] = Field(default=None, max_length=255)
-    customer_lat: float = Field(..., ge=-90.0, le=90.0)
-    customer_lng: float = Field(..., ge=-180.0, le=180.0)
+    customer_lat: Optional[float] = Field(default=None, ge=-90.0, le=90.0)
+    customer_lng: Optional[float] = Field(default=None, ge=-180.0, le=180.0)
     consent_shared: bool = Field(default=True)
+
+    @model_validator(mode="after")
+    def normalize_work_location(self) -> "BookingCreateRequest":
+        resolved_lat = self.work_lat if self.work_lat is not None else self.customer_lat
+        resolved_lng = self.work_lng if self.work_lng is not None else self.customer_lng
+        if resolved_lat is None or resolved_lng is None:
+            raise ValueError("Work location coordinates (work_lat, work_lng) are required.")
+        if abs(resolved_lat) < 1e-6 and abs(resolved_lng) < 1e-6:
+            raise ValueError("Work location coordinates cannot be (0.0, 0.0).")
+        self.work_lat = resolved_lat
+        self.work_lng = resolved_lng
+        self.customer_lat = resolved_lat
+        self.customer_lng = resolved_lng
+
+        raw_addr = self.work_address if self.work_address is not None else self.service_address
+        cleaned_addr = raw_addr.strip() if raw_addr else None
+        self.work_address = cleaned_addr or None
+        self.service_address = self.work_address
+        self.work_landmark = (self.work_landmark.strip() or None) if self.work_landmark else None
+        return self
 
     @field_validator("service_type", "description", "preferred_date", "preferred_time")
     @classmethod
@@ -311,6 +335,35 @@ class BookingCreateRequest(BaseModel):
         return v
 
 
+class BookingWorkLocationUpdateRequest(BaseModel):
+    work_lat: float = Field(..., ge=-90.0, le=90.0)
+    work_lng: float = Field(..., ge=-180.0, le=180.0)
+    work_address: str = Field(..., min_length=2, max_length=255)
+    work_landmark: Optional[str] = Field(default=None, max_length=255)
+
+    @model_validator(mode="after")
+    def validate_non_zero_coords(self) -> "BookingWorkLocationUpdateRequest":
+        if abs(self.work_lat) < 1e-6 and abs(self.work_lng) < 1e-6:
+            raise ValueError("Work location coordinates cannot be (0.0, 0.0).")
+        return self
+
+    @field_validator("work_address")
+    @classmethod
+    def clean_work_address(cls, v: str) -> str:
+        cleaned = v.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Work address is required.")
+        return cleaned
+
+    @field_validator("work_landmark")
+    @classmethod
+    def clean_work_landmark(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        return cleaned or None
+
+
 class BookingStatusUpdateRequest(BaseModel):
     status: Literal[
         "Accepted",
@@ -325,6 +378,14 @@ class BookingStatusUpdateRequest(BaseModel):
 class BookingLocationUpdateRequest(BaseModel):
     worker_lat: float = Field(..., ge=-90.0, le=90.0)
     worker_lng: float = Field(..., ge=-180.0, le=180.0)
+    worker_heading: Optional[float] = Field(default=None, ge=0.0, le=360.0)
+
+
+class WorkerLocationPayload(BaseModel):
+    lat: float
+    lng: float
+    heading: Optional[float] = None
+    updated_at: Optional[datetime] = None
 
 
 class BookingCustomerView(BaseModel):
@@ -345,11 +406,23 @@ class BookingCustomerView(BaseModel):
     preferred_date: str
     preferred_time: str
     service_address: Optional[str] = None
+    work_address: Optional[str] = None
+    work_landmark: Optional[str] = None
+    work_locality: Optional[str] = None
+    work_lat: Optional[float] = None
+    work_lng: Optional[float] = None
+    work_location_updated_at: Optional[datetime] = None
+    approx_lat: Optional[float] = None
+    approx_lng: Optional[float] = None
+    distance_km: Optional[float] = None
     status: str
     customer_lat: Optional[float] = None
     customer_lng: Optional[float] = None
     worker_lat: Optional[float] = None
     worker_lng: Optional[float] = None
+    worker_heading: Optional[float] = None
+    worker_location_updated_at: Optional[datetime] = None
+    worker_location: Optional[WorkerLocationPayload] = None
     created_at: datetime
     updated_at: datetime
 
@@ -372,11 +445,23 @@ class BookingWorkerView(BaseModel):
     preferred_date: str
     preferred_time: str
     service_address: Optional[str] = None
+    work_address: Optional[str] = None
+    work_landmark: Optional[str] = None
+    work_locality: Optional[str] = None
+    work_lat: Optional[float] = None
+    work_lng: Optional[float] = None
+    work_location_updated_at: Optional[datetime] = None
+    approx_lat: Optional[float] = None
+    approx_lng: Optional[float] = None
+    distance_km: Optional[float] = None
     status: str
     customer_lat: Optional[float] = None
     customer_lng: Optional[float] = None
     worker_lat: Optional[float] = None
     worker_lng: Optional[float] = None
+    worker_heading: Optional[float] = None
+    worker_location_updated_at: Optional[datetime] = None
+    worker_location: Optional[WorkerLocationPayload] = None
     created_at: datetime
     updated_at: datetime
 
@@ -398,10 +483,22 @@ class BookingTrackingResponse(BaseModel):
     worker_phone: Optional[str] = None
     worker_lat: Optional[float] = None
     worker_lng: Optional[float] = None
+    worker_heading: Optional[float] = None
+    worker_location_updated_at: Optional[datetime] = None
+    worker_location: Optional[WorkerLocationPayload] = None
     worker_base_lat: Optional[float] = None
     worker_base_lng: Optional[float] = None
     customer_lat: Optional[float] = None
     customer_lng: Optional[float] = None
+    work_lat: Optional[float] = None
+    work_lng: Optional[float] = None
+    work_address: Optional[str] = None
+    work_landmark: Optional[str] = None
+    work_locality: Optional[str] = None
+    work_location_updated_at: Optional[datetime] = None
+    approx_lat: Optional[float] = None
+    approx_lng: Optional[float] = None
+    distance_km: Optional[float] = None
     updated_at: datetime
 
 

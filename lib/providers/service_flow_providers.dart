@@ -6,10 +6,15 @@ import '../models/booking_model.dart';
 import '../models/worker_profile_model.dart';
 import '../services/api_client.dart';
 import '../services/booking_service.dart';
+import '../services/google_maps_api_service.dart';
 import '../services/worker_service.dart';
 import 'auth_provider.dart';
 
 final apiClientProvider = Provider<ApiClient>((ref) => ApiClient(ref));
+
+final googleMapsApiServiceProvider = Provider<GoogleMapsApiService>(
+  (ref) => GoogleMapsApiService(),
+);
 
 final workerServiceProvider = Provider<WorkerService>(
   (ref) => WorkerService(ref.watch(apiClientProvider)),
@@ -106,8 +111,12 @@ class BookingsNotifier extends AsyncNotifier<List<BookingModel>> {
     required String description,
     required String preferredDate,
     required String preferredTime,
-    required double customerLat,
-    required double customerLng,
+    double? workLat,
+    double? workLng,
+    String? workAddress,
+    String? workLandmark,
+    double? customerLat,
+    double? customerLng,
     String? serviceAddress,
     bool consentShared = true,
   }) async {
@@ -117,6 +126,10 @@ class BookingsNotifier extends AsyncNotifier<List<BookingModel>> {
           description: description,
           preferredDate: preferredDate,
           preferredTime: preferredTime,
+          workAddress: workAddress,
+          workLandmark: workLandmark,
+          workLat: workLat,
+          workLng: workLng,
           serviceAddress: serviceAddress,
           customerLat: customerLat,
           customerLng: customerLng,
@@ -125,6 +138,29 @@ class BookingsNotifier extends AsyncNotifier<List<BookingModel>> {
     final current = state.valueOrNull ?? const <BookingModel>[];
     state = AsyncData([created, ...current]);
     return created;
+  }
+
+  Future<BookingModel> updateWorkLocation({
+    required int bookingId,
+    required double workLat,
+    required double workLng,
+    required String workAddress,
+    String? workLandmark,
+  }) async {
+    final updated = await ref.read(bookingServiceProvider).updateWorkLocation(
+          bookingId: bookingId,
+          workLat: workLat,
+          workLng: workLng,
+          workAddress: workAddress,
+          workLandmark: workLandmark,
+        );
+    final current = state.valueOrNull ?? const <BookingModel>[];
+    state = AsyncData([
+      for (final item in current)
+        if (item.id == bookingId) updated else item,
+    ]);
+    ref.invalidate(trackingProvider(bookingId));
+    return updated;
   }
 
   Future<BookingModel> updateStatus({
@@ -152,12 +188,14 @@ class BookingsNotifier extends AsyncNotifier<List<BookingModel>> {
     required int bookingId,
     required double workerLat,
     required double workerLng,
+    double? workerHeading,
   }) async {
     final tracking =
         await ref.read(bookingServiceProvider).updateWorkerLocation(
               bookingId: bookingId,
               workerLat: workerLat,
               workerLng: workerLng,
+              workerHeading: workerHeading,
             );
     final current = state.valueOrNull;
     if (current != null) {
@@ -182,11 +220,22 @@ class BookingsNotifier extends AsyncNotifier<List<BookingModel>> {
               preferredDate: item.preferredDate,
               preferredTime: item.preferredTime,
               serviceAddress: item.serviceAddress,
+              workAddress: item.workAddress,
+              workLandmark: item.workLandmark,
+              workLocality: item.workLocality,
+              workLat: item.workLat,
+              workLng: item.workLng,
+              workLocationUpdatedAt: item.workLocationUpdatedAt,
+              approxLat: item.approxLat,
+              approxLng: item.approxLng,
+              distanceKm: item.distanceKm,
               status: item.status,
               customerLat: item.customerLat,
               customerLng: item.customerLng,
               workerLat: tracking.workerLat,
               workerLng: tracking.workerLng,
+              workerHeading: tracking.workerHeading,
+              workerLocationUpdatedAt: tracking.workerLocationUpdatedAt,
               createdAt: item.createdAt,
               updatedAt: tracking.updatedAt,
             )

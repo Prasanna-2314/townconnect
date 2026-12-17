@@ -1,13 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:geolocator/geolocator.dart';
 
 import '../../core/constants/app_colors.dart';
 import '../../models/worker_model.dart';
 import '../../providers/service_flow_providers.dart';
 import '../../services/api_client.dart';
-import '../../widgets/app_map.dart';
 import '../../widgets/custom_button.dart';
+import '../../widgets/work_location_picker.dart';
 
 class ServiceRequestScreen extends ConsumerStatefulWidget {
   final WorkerModel worker;
@@ -20,18 +19,13 @@ class ServiceRequestScreen extends ConsumerStatefulWidget {
 }
 
 class _ServiceRequestScreenState extends ConsumerState<ServiceRequestScreen> {
-  static const AppLatLng _defaultLocation = AppLatLng(12.9716, 77.5946);
-
   final _formKey = GlobalKey<FormState>();
-  final _addressController = TextEditingController();
+  final _locationPickerKey = GlobalKey<WorkLocationPickerState>();
   final _problemController = TextEditingController();
 
   String _selectedDate = 'Tomorrow';
   String _selectedTime = '10:00 AM';
-  AppLatLng _selectedLatLng = _defaultLocation;
-  bool _capturedGps = false;
-  bool _isLocating = false;
-  String? _locationNotice;
+  WorkLocationValue? _selectedWorkLocation;
   bool _consentShared = false;
   bool _isSubmitting = false;
   String? _errorMessage;
@@ -51,73 +45,9 @@ class _ServiceRequestScreenState extends ConsumerState<ServiceRequestScreen> {
   ];
 
   @override
-  void initState() {
-    super.initState();
-    _captureCustomerLocation(silentIfDenied: true);
-  }
-
-  @override
   void dispose() {
-    _addressController.dispose();
     _problemController.dispose();
     super.dispose();
-  }
-
-  Future<void> _captureCustomerLocation({bool silentIfDenied = false}) async {
-    setState(() {
-      _isLocating = true;
-      if (!silentIfDenied) {
-        _locationNotice = null;
-      }
-    });
-
-    try {
-      final enabled = await Geolocator.isLocationServiceEnabled();
-      if (!enabled) {
-        if (!mounted) return;
-        setState(() {
-          _locationNotice =
-              'GPS is off. Tap on the map to drop your pin or enter your address.';
-        });
-        return;
-      }
-
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        if (!mounted) return;
-        setState(() {
-          _locationNotice =
-              'Location permission denied. Tap the map to drop your service pin or type your address.';
-        });
-        return;
-      }
-
-      final pos = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.medium,
-        timeLimit: const Duration(seconds: 5),
-      );
-      if (!mounted) return;
-      setState(() {
-        _selectedLatLng = AppLatLng(pos.latitude, pos.longitude);
-        _capturedGps = true;
-        _locationNotice =
-            'Captured GPS (${pos.latitude.toStringAsFixed(4)}, ${pos.longitude.toStringAsFixed(4)})';
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _locationNotice =
-            'GPS unavailable. Tap on the map to drop your pin or type your address.';
-      });
-    } finally {
-      if (mounted) {
-        setState(() => _isLocating = false);
-      }
-    }
   }
 
   Future<void> _submitBooking() async {
@@ -133,6 +63,18 @@ class _ServiceRequestScreenState extends ConsumerState<ServiceRequestScreen> {
     }
 
     if (!_formKey.currentState!.validate()) {
+      return;
+    }
+
+    final workLoc = _selectedWorkLocation ??
+        await _locationPickerKey.currentState?.ensureFreshCoordinates();
+    if (!mounted) return;
+    if (workLoc == null ||
+        workLoc.address.isEmpty ||
+        (workLoc.lat.abs() < 1e-6 && workLoc.lng.abs() < 1e-6)) {
+      setState(() {
+        _errorMessage = 'Please confirm the work location';
+      });
       return;
     }
 
@@ -152,16 +94,17 @@ class _ServiceRequestScreenState extends ConsumerState<ServiceRequestScreen> {
             description: _problemController.text.trim(),
             preferredDate: _selectedDate,
             preferredTime: _selectedTime,
-            serviceAddress: _addressController.text.trim(),
-            customerLat: _selectedLatLng.lat,
-            customerLng: _selectedLatLng.lng,
+            workAddress: workLoc.address,
+            workLandmark: workLoc.landmark.isEmpty ? null : workLoc.landmark,
+            workLat: workLoc.lat,
+            workLng: workLoc.lng,
             consentShared: _consentShared,
           );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
-              'Service request submitted! Tracking will unlock once accepted.'),
+              'Service request submitted! Exact location unlocks once accepted.'),
           backgroundColor: AppColors.successColor,
         ),
       );
@@ -182,8 +125,9 @@ class _ServiceRequestScreenState extends ConsumerState<ServiceRequestScreen> {
   @override
   Widget build(BuildContext context) {
     final w = widget.worker;
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Request Service')),
+      appBar: AppBar(title: const Text('Request a Job')),
       body: SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(20),
@@ -289,108 +233,11 @@ class _ServiceRequestScreenState extends ConsumerState<ServiceRequestScreen> {
                   }).toList(),
                 ),
                 const SizedBox(height: 18),
-                TextFormField(
-                  controller: _addressController,
-                  decoration: const InputDecoration(
-                    labelText: 'Service Address *',
-                    hintText: 'House / Street / Landmark',
-                    prefixIcon: Icon(Icons.location_on_outlined),
-                  ),
-                  validator: (val) {
-                    if (val == null || val.trim().isEmpty) {
-                      return 'Please enter your service address';
-                    }
-                    return null;
+                WorkLocationPicker(
+                  key: _locationPickerKey,
+                  onChanged: (value) {
+                    setState(() => _selectedWorkLocation = value);
                   },
-                ),
-                const SizedBox(height: 16),
-                Container(
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: AppColors.surfaceColor,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: Colors.grey.shade200),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const Icon(
-                            Icons.pin_drop_outlined,
-                            color: AppColors.primaryColor,
-                            size: 18,
-                          ),
-                          const SizedBox(width: 6),
-                          const Expanded(
-                            child: Text(
-                              'Service Pin Location',
-                              style: TextStyle(fontWeight: FontWeight.w600),
-                            ),
-                          ),
-                          TextButton.icon(
-                            onPressed: _isLocating
-                                ? null
-                                : () => _captureCustomerLocation(
-                                      silentIfDenied: false,
-                                    ),
-                            icon: _isLocating
-                                ? const SizedBox(
-                                    width: 14,
-                                    height: 14,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : const Icon(Icons.my_location, size: 16),
-                            label: Text(_capturedGps ? 'Refresh GPS' : 'Use GPS'),
-                          ),
-                        ],
-                      ),
-                      if (_locationNotice != null)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 8),
-                          child: Text(
-                            _locationNotice!,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: AppColors.textSecondary,
-                            ),
-                          ),
-                        ),
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
-                        child: AppMap(
-                          height: 180,
-                          initialCenter: _selectedLatLng,
-                          initialZoom: 15,
-                          markers: [
-                            AppMapMarker(
-                              id: 'customer_pin',
-                              position: _selectedLatLng,
-                              title: 'Your service location',
-                              color: AppMarkerColor.blue,
-                            ),
-                          ],
-                          onTap: (tapped) {
-                            setState(() {
-                              _selectedLatLng = tapped;
-                              _locationNotice =
-                                  'Dropped pin at ${tapped.lat.toStringAsFixed(4)}, ${tapped.lng.toStringAsFixed(4)}';
-                            });
-                          },
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        'Pin: ${_selectedLatLng.lat.toStringAsFixed(4)}, ${_selectedLatLng.lng.toStringAsFixed(4)} (tap map to adjust)',
-                        style: const TextStyle(
-                          fontSize: 11,
-                          color: AppColors.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
                 ),
                 const SizedBox(height: 16),
                 TextFormField(

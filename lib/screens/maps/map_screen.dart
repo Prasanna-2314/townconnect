@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:geolocator/geolocator.dart';
+import 'package:intl/intl.dart';
 
 import '../../core/constants/app_colors.dart';
 import '../../models/booking_model.dart';
@@ -8,6 +8,7 @@ import '../../models/worker_model.dart';
 import '../../providers/chat_providers.dart';
 import '../../providers/service_flow_providers.dart';
 import '../../services/api_client.dart';
+import '../../services/google_maps_api_service.dart';
 import '../../widgets/app_map.dart';
 import '../../widgets/phone_actions.dart';
 import '../chat/chat_screen.dart';
@@ -22,71 +23,9 @@ class MapScreen extends ConsumerStatefulWidget {
 }
 
 class _MapScreenState extends ConsumerState<MapScreen> {
-  static const AppLatLng _bangaloreFallback = AppLatLng(12.9716, 77.5946);
-
-  AppLatLng? _deviceCustomerLatLng;
-  String? _locationBanner;
   bool _openingChat = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _resolveDeviceCustomerPosition();
-  }
-
-  Future<void> _resolveDeviceCustomerPosition() async {
-    try {
-      final enabled = await Geolocator.isLocationServiceEnabled();
-      if (!enabled) {
-        if (!mounted) return;
-        setState(() {
-          _locationBanner =
-              'GPS is turned off — showing booking / default neighborhood location.';
-        });
-        return;
-      }
-
-      var permission = await Geolocator.checkPermission();
-      if (permission == LocationPermission.denied) {
-        permission = await Geolocator.requestPermission();
-      }
-      if (permission == LocationPermission.denied ||
-          permission == LocationPermission.deniedForever) {
-        if (!mounted) return;
-        setState(() {
-          _locationBanner =
-              'Location permission denied — using saved / default neighborhood location.';
-        });
-        return;
-      }
-
-      final pos = await Geolocator.getCurrentPosition(
-        desiredAccuracy: LocationAccuracy.medium,
-        timeLimit: const Duration(seconds: 4),
-      );
-      if (!mounted) return;
-      setState(() {
-        _deviceCustomerLatLng = AppLatLng(pos.latitude, pos.longitude);
-        _locationBanner = null;
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _locationBanner =
-            'Live GPS unavailable — using saved / default neighborhood location.';
-      });
-    }
-  }
-
-  AppLatLng _effectiveCustomerLatLng(BookingTrackingModel tracking) {
-    if (tracking.customerLat != null && tracking.customerLng != null) {
-      return AppLatLng(tracking.customerLat!, tracking.customerLng!);
-    }
-    if (_deviceCustomerLatLng != null) {
-      return _deviceCustomerLatLng!;
-    }
-    return _bangaloreFallback;
-  }
+  DirectionsRouteResult? _routeResult;
+  String? _lastRouteKey;
 
   AppLatLng? _staticBaseLatLng(BookingTrackingModel tracking) {
     if (tracking.workerBaseLat != null && tracking.workerBaseLng != null) {
@@ -105,17 +44,62 @@ class _MapScreenState extends ConsumerState<MapScreen> {
     return _staticBaseLatLng(tracking);
   }
 
-  String _etaText(BookingTrackingModel tracking, double? distanceKm) {
+  void _maybeFetchRoute(
+    AppLatLng? workerPoint,
+    JobDestination? workDest,
+    bool isAcceptedOrActive,
+  ) {
+    if (!isAcceptedOrActive || workerPoint == null || workDest == null) {
+      if (_routeResult != null || _lastRouteKey != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          setState(() {
+            _routeResult = null;
+            _lastRouteKey = null;
+          });
+        });
+      }
+      return;
+    }
+
+    final key =
+        '${workerPoint.lat.toStringAsFixed(3)},${workerPoint.lng.toStringAsFixed(3)}->'
+        '${workDest.lat.toStringAsFixed(3)},${workDest.lng.toStringAsFixed(3)}';
+    if (key == _lastRouteKey) return;
+    _lastRouteKey = key;
+
+    ref
+        .read(googleMapsApiServiceProvider)
+        .getDirectionsRoute(
+          originLat: workerPoint.lat,
+          originLng: workerPoint.lng,
+          destLat: workDest.lat,
+          destLng: workDest.lng,
+        )
+        .then((result) {
+      if (!mounted) return;
+      setState(() => _routeResult = result);
+    });
+  }
+
+  String _etaText(
+    BookingTrackingModel tracking,
+    double? distanceKm,
+    DirectionsRouteResult? route,
+  ) {
     switch (tracking.status) {
       case 'Requested':
         return 'Waiting for the worker to accept';
       case 'Accepted':
-        if (distanceKm != null) {
-          return 'Accepted • ${distanceKm.toStringAsFixed(2)} km away • Preparing trip';
+        if (route != null) {
+          return 'Accepted • ${formatDistanceKm(route.distanceKm)} • ETA ${route.durationText}';
         }
-        return 'Accepted • Preparing to start trip';
+        if (distanceKm != null) {
+          return 'Accepted • ${formatDistanceKm(distanceKm)} • Live tracking active';
+        }
+        return 'Accepted • Live tracking active';
       case 'Arrived':
-        return 'Arrived at your location';
+        return 'Worker arrived at the work location';
       case 'Completed':
         return 'Service completed';
       case 'Cancelled':
@@ -123,12 +107,32 @@ class _MapScreenState extends ConsumerState<MapScreen> {
       case 'Rejected':
         return 'Booking declined';
       case 'OnTheWay':
+        if (route != null) {
+          return '${formatDistanceKm(route.distanceKm)} away • ETA ${route.durationText}';
+        }
         if (distanceKm == null) return 'On the way';
         final minutes = ((distanceKm / 25.0) * 60).ceil().clamp(1, 90);
-        return '${distanceKm.toStringAsFixed(2)} km away • ETA ~$minutes min';
+        return '${formatDistanceKm(distanceKm)} away • ETA ~$minutes min';
       default:
         return tracking.displayStatus;
     }
+  }
+
+  String _workerLastUpdatedText(BookingTrackingModel tracking) {
+    if (!tracking.isAcceptedOrActive) return '';
+    final updated = tracking.workerLocationUpdatedAt;
+    if (updated == null || !tracking.hasLiveLocation) {
+      return 'Worker location is updating...';
+    }
+    final ageSec = DateTime.now().difference(updated.toLocal()).inSeconds;
+    if (ageSec >= 60) {
+      return 'Worker location is updating...';
+    }
+    final timeStr = DateFormat('h:mm:ss a').format(updated.toLocal());
+    if (ageSec < 5) {
+      return 'Last updated: just now ($timeStr)';
+    }
+    return 'Last updated: ${ageSec}s ago ($timeStr)';
   }
 
   Future<void> _openChatWithWorker(BookingTrackingModel tracking) async {
@@ -191,7 +195,7 @@ class _MapScreenState extends ConsumerState<MapScreen> {
                     size: 56, color: AppColors.textSecondary),
                 const SizedBox(height: 12),
                 const Text(
-                  'No booking selected for live tracking.',
+                  'No booking selected for tracking.',
                   style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold),
                 ),
                 const SizedBox(height: 12),
@@ -210,7 +214,7 @@ class _MapScreenState extends ConsumerState<MapScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Live Service Tracking'),
+        title: const Text('Work Site Tracking'),
         actions: [
           IconButton(
             tooltip: 'Refresh tracking',
@@ -246,30 +250,40 @@ class _MapScreenState extends ConsumerState<MapScreen> {
           ),
         ),
         data: (tracking) {
-          final customerPoint = _effectiveCustomerLatLng(tracking);
+          final workDest = getTrackingDestination(tracking);
+          final workPoint =
+              workDest != null ? AppLatLng(workDest.lat, workDest.lng) : null;
           final isRequested = tracking.status == 'Requested';
           final baseWorkerPoint = _staticBaseLatLng(tracking);
           final liveWorkerPoint = _liveWorkerLatLng(tracking);
-
           final displayedWorkerPoint =
               isRequested ? baseWorkerPoint : liveWorkerPoint;
 
-          final distanceKm = displayedWorkerPoint != null
-              ? calculateDistanceKm(
-                  customerPoint.lat,
-                  customerPoint.lng,
-                  displayedWorkerPoint.lat,
-                  displayedWorkerPoint.lng,
-                )
-              : null;
+          _maybeFetchRoute(
+            liveWorkerPoint,
+            workDest,
+            tracking.isAcceptedOrActive,
+          );
+
+          final distanceKm = _routeResult?.distanceKm ??
+              ((displayedWorkerPoint != null && workPoint != null)
+                  ? calculateDistanceKm(
+                      workPoint.lat,
+                      workPoint.lng,
+                      displayedWorkerPoint.lat,
+                      displayedWorkerPoint.lng,
+                    )
+                  : null);
 
           final markers = <AppMapMarker>[
-            AppMapMarker(
-              id: 'customer',
-              position: customerPoint,
-              title: 'Your Location',
-              color: AppMarkerColor.blue,
-            ),
+            if (workPoint != null)
+              AppMapMarker(
+                id: 'work_location',
+                position: workPoint,
+                title: 'Work Location',
+                snippet: tracking.workAddress,
+                color: AppMarkerColor.red,
+              ),
             if (isRequested && baseWorkerPoint != null)
               AppMapMarker(
                 id: 'worker_base',
@@ -292,91 +306,137 @@ class _MapScreenState extends ConsumerState<MapScreen> {
               ),
           ];
 
+          final routePoints = (_routeResult != null &&
+                  _routeResult!.points.length >= 2)
+              ? _routeResult!.points
+              : [
+                  if (liveWorkerPoint != null) liveWorkerPoint,
+                  if (workPoint != null) workPoint,
+                ];
+
           final polylines = <AppMapPolyline>[
-            if (tracking.isAcceptedOrActive && liveWorkerPoint != null)
+            if (tracking.isAcceptedOrActive &&
+                liveWorkerPoint != null &&
+                routePoints.length >= 2)
               AppMapPolyline(
                 id: 'route',
-                points: [customerPoint, liveWorkerPoint],
+                points: routePoints,
                 color: AppColors.primaryColor,
                 width: 4.5,
               ),
           ];
 
           final fitPoints = <AppLatLng>[
-            customerPoint,
+            if (workPoint != null) workPoint,
             if (displayedWorkerPoint != null) displayedWorkerPoint,
           ];
 
           final workerInitial = tracking.workerName.trim().isNotEmpty
               ? tracking.workerName.trim()[0].toUpperCase()
               : 'W';
+          final lastUpdatedText = _workerLastUpdatedText(tracking);
 
           return Column(
             children: [
-              if (_locationBanner != null)
-                Container(
-                  width: double.infinity,
-                  color: Colors.amber.shade50,
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                  child: Row(
-                    children: [
-                      const Icon(Icons.info_outline,
-                          size: 16, color: Colors.orange),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Text(
-                          _locationBanner!,
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
               Expanded(
-                child: Stack(
-                  children: [
-                    AppMap(
-                      initialCenter: customerPoint,
-                      initialZoom: 13.5,
-                      markers: markers,
-                      polylines: polylines,
-                      fitBoundsPoints: fitPoints,
-                      myLocationEnabled: true,
-                    ),
-                    if (isRequested)
-                      Positioned(
-                        top: 16,
-                        left: 16,
-                        right: 16,
-                        child: Container(
-                          padding: const EdgeInsets.all(14),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(14),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(alpha: 0.12),
-                                blurRadius: 8,
-                              ),
-                            ],
+                child: (AppMap.isMapAvailable && workPoint != null)
+                    ? Stack(
+                        children: [
+                          AppMap(
+                            initialCenter: workPoint,
+                            initialZoom: 13.5,
+                            markers: markers,
+                            polylines: polylines,
+                            fitBoundsPoints: fitPoints,
                           ),
-                          child: const Row(
+                          if (isRequested)
+                            Positioned(
+                              top: 16,
+                              left: 16,
+                              right: 16,
+                              child: Container(
+                                padding: const EdgeInsets.all(14),
+                                decoration: BoxDecoration(
+                                  color: Colors.white,
+                                  borderRadius: BorderRadius.circular(14),
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color:
+                                          Colors.black.withValues(alpha: 0.12),
+                                      blurRadius: 8,
+                                    ),
+                                  ],
+                                ),
+                                child: const Row(
+                                  children: [
+                                    Icon(Icons.hourglass_top,
+                                        color: Colors.orange),
+                                    SizedBox(width: 10),
+                                    Expanded(
+                                      child: Text(
+                                        'Waiting for the worker to accept. Showing worker base location only.',
+                                        style: TextStyle(
+                                            fontWeight: FontWeight.w600),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                        ],
+                      )
+                    : Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(24),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
                             children: [
-                              Icon(Icons.hourglass_top, color: Colors.orange),
-                              SizedBox(width: 10),
-                              Expanded(
-                                child: Text(
-                                  'Waiting for the worker to accept. Showing worker base location only.',
-                                  style: TextStyle(fontWeight: FontWeight.w600),
+                              Icon(
+                                isRequested
+                                    ? Icons.hourglass_top
+                                    : Icons.directions_car_outlined,
+                                size: 48,
+                                color: AppColors.primaryColor,
+                              ),
+                              const SizedBox(height: 12),
+                              Text(
+                                isRequested
+                                    ? 'Waiting for the worker to accept.'
+                                    : _etaText(
+                                        tracking,
+                                        distanceKm,
+                                        _routeResult,
+                                      ),
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              if ((tracking.workAddress ?? '').isNotEmpty) ...[
+                                const SizedBox(height: 8),
+                                Text(
+                                  tracking.workAddress!,
+                                  textAlign: TextAlign.center,
+                                  style: const TextStyle(
+                                    fontSize: 13,
+                                    color: AppColors.textSecondary,
+                                  ),
+                                ),
+                              ],
+                              const SizedBox(height: 6),
+                              const Text(
+                                'Use "Open in Google Maps" below for turn-by-turn directions.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: AppColors.textSecondary,
                                 ),
                               ),
                             ],
                           ),
                         ),
                       ),
-                  ],
-                ),
               ),
               Container(
                 padding: const EdgeInsets.all(18),
@@ -446,6 +506,29 @@ class _MapScreenState extends ConsumerState<MapScreen> {
                           ),
                         ],
                       ),
+                      if ((tracking.workAddress ?? '').trim().isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Icon(Icons.work_outline,
+                                size: 16, color: AppColors.textSecondary),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                tracking.workLandmark != null &&
+                                        tracking.workLandmark!.isNotEmpty
+                                    ? '${tracking.workAddress!} (${tracking.workLandmark!})'
+                                    : tracking.workAddress!,
+                                style: const TextStyle(
+                                  fontSize: 12,
+                                  color: AppColors.textSecondary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                       if ((tracking.workerPhone ?? '').trim().isNotEmpty) ...[
                         const SizedBox(height: 8),
                         PhoneActionRow(
@@ -465,7 +548,7 @@ class _MapScreenState extends ConsumerState<MapScreen> {
                           const SizedBox(width: 6),
                           Expanded(
                             child: Text(
-                              _etaText(tracking, distanceKm),
+                              _etaText(tracking, distanceKm, _routeResult),
                               style: const TextStyle(
                                 fontWeight: FontWeight.w600,
                                 fontSize: 13,
@@ -474,23 +557,46 @@ class _MapScreenState extends ConsumerState<MapScreen> {
                           ),
                         ],
                       ),
+                      if (lastUpdatedText.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          lastUpdatedText,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: lastUpdatedText.contains('updating')
+                                ? Colors.deepOrange
+                                : AppColors.textSecondary,
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 12),
                       Wrap(
                         spacing: 8,
                         runSpacing: 8,
                         children: [
-                          if (displayedWorkerPoint != null)
-                            OutlinedButton.icon(
-                              onPressed: () => openGoogleMapsDirections(
-                                context,
-                                originLat: displayedWorkerPoint.lat,
-                                originLng: displayedWorkerPoint.lng,
-                                destLat: customerPoint.lat,
-                                destLng: customerPoint.lng,
-                              ),
-                              icon: const Icon(Icons.directions, size: 18),
-                              label: const Text('Open in Google Maps'),
-                            ),
+                          OutlinedButton.icon(
+                            onPressed: workDest == null
+                                ? () {
+                                    debugPrint(
+                                      'ERROR: Tracking screen missing destination for booking #${tracking.bookingId}',
+                                    );
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                        content: Text(
+                                          'Work location not available, contact support',
+                                        ),
+                                        backgroundColor: AppColors.errorColor,
+                                      ),
+                                    );
+                                  }
+                                : () => openGoogleMapsDirections(
+                                      context,
+                                      destLat: workDest.lat,
+                                      destLng: workDest.lng,
+                                    ),
+                            icon: const Icon(Icons.directions, size: 18),
+                            label: const Text('Open in Google Maps'),
+                          ),
                           OutlinedButton.icon(
                             onPressed: _openingChat
                                 ? null

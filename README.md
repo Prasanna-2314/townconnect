@@ -126,25 +126,36 @@ flutter test
 
 ---
 
-## Google Maps Setup (Web & Android)
+## Google Maps Setup (Android, iOS, Web)
 
 Google Maps API keys must **never** be committed to source control or placed in `web/index.html`.
 
 1. **Create & restrict a Google Maps API key:**
    - Open [Google Cloud Console → Credentials](https://console.cloud.google.com/apis/credentials).
-   - Enable **Maps JavaScript API** (for Flutter Web) and **Maps SDK for Android** (for Android).
-   - Create an API key and restrict it:
+   - Enable **Maps JavaScript API** (Web), **Maps SDK for Android** (Android), **Maps SDK for iOS** (iOS), **Places API**, **Directions API**, and **Geocoding API**.
+   - Restrict the key per platform:
      - **Web (HTTP referrers):** `http://localhost:8080/*`, `http://127.0.0.1:8080/*` (and your production domain).
-     - **Android apps:** add your package name (`com.example.village_connect`) and SHA-1 certificate fingerprint.
-2. **Run on Flutter Web (Chrome) without committing the key:**
+     - **Android:** package name (`com.example.village_connect`) and SHA-1 certificate fingerprint.
+     - **iOS:** bundle identifier (`com.example.villageConnect`).
+2. **Run with `--dart-define=GOOGLE_MAPS_API_KEY=YOUR_KEY` (all platforms):**
    ```powershell
-   flutter run -d chrome --web-port 8080 --dart-define=GOOGLE_MAPS_API_KEY=YOUR_REAL_KEY
+   flutter run --dart-define=GOOGLE_MAPS_API_KEY=YOUR_KEY
    ```
-   At startup, `lib/main.dart` injects `https://maps.googleapis.com/maps/api/js?key=...` dynamically before `runApp`. If omitted, `AppMap` displays `"Google Maps key not configured"` without crashing.
-3. **Configure Android (gitignored secrets file):**
-   - Copy `android/secrets.properties.example` to `android/secrets.properties` (or edit `android/local.properties`, both gitignored) and set:
+   Or on Chrome Web:
+   ```powershell
+   flutter run -d chrome --web-port 8080 --dart-define=GOOGLE_MAPS_API_KEY=YOUR_KEY
+   ```
+   Dart reads the key consistently from `String.fromEnvironment('GOOGLE_MAPS_API_KEY')` in `lib/core/config/app_config.dart`. If omitted, embedded map previews are hidden cleanly and `"Open in Google Maps"` directions remain available.
+3. **Configure Android native manifest (gitignored local secrets):**
+   - Copy `android/secrets.properties.example` to `android/secrets.properties` (or add to `android/local.properties`, both gitignored) and set:
      ```properties
-     MAPS_API_KEY=YOUR_REAL_KEY
+     MAPS_API_KEY=YOUR_KEY
      ```
-   - `android/app/build.gradle.kts` reads `MAPS_API_KEY` into `manifestPlaceholders["MAPS_API_KEY"]` for `AndroidManifest.xml`.
-4. **Windows desktop fallback:** `google_maps_flutter` does not support Windows desktop; `AppMap` automatically uses OpenStreetMap (`flutter_map`) on Windows.
+   - `android/app/build.gradle.kts` reads `GOOGLE_MAPS_API_KEY` from `--dart-define` or `MAPS_API_KEY`/`GOOGLE_MAPS_API_KEY` from `secrets.properties` into `manifestPlaceholders["MAPS_API_KEY"]` for `com.google.android.geo.API_KEY` in `android/app/src/main/AndroidManifest.xml`.
+4. **Configure iOS native AppDelegate / Info.plist (gitignored local secrets):**
+   - Copy `ios/Flutter/Secrets.xcconfig.example` to `ios/Flutter/Secrets.xcconfig` (gitignored) and set:
+     ```text
+     GOOGLE_MAPS_API_KEY=YOUR_KEY
+     ```
+   - `ios/Runner/Info.plist` exposes `$(GOOGLE_MAPS_API_KEY)` as `GoogleMapsApiKey`, and `ios/Runner/AppDelegate.swift` calls `GMSServices.provideAPIKey(...)` when present.
+5. **Windows desktop fallback:** `google_maps_flutter` does not support Windows desktop; `AppMap` automatically uses OpenStreetMap (`flutter_map`) on Windows.
