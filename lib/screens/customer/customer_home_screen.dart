@@ -11,6 +11,7 @@ import '../../providers/auth_provider.dart';
 import '../../providers/chat_providers.dart';
 import '../../providers/service_flow_providers.dart';
 import '../../services/api_client.dart';
+import '../../services/razorpay_checkout_helper.dart';
 import '../../widgets/app_map.dart';
 import '../../widgets/auth_guard.dart';
 import '../../widgets/phone_actions.dart';
@@ -45,6 +46,9 @@ class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
   final TextEditingController _exploreSearchController = TextEditingController();
   final Set<int> _cancellingBookingIds = <int>{};
   final Set<int> _openingChatIds = <int>{};
+  final Set<int> _payingBookingIds = <int>{};
+  final Set<int> _paymentActionIds = <int>{};
+  final RazorpayCheckoutHelper _razorpayCheckout = RazorpayCheckoutHelper();
 
   static const List<String> _communities = [
     'Maplewood Community',
@@ -98,6 +102,7 @@ class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
 
   @override
   void dispose() {
+    _razorpayCheckout.dispose();
     _homeSearchController.dispose();
     _exploreSearchController.dispose();
     super.dispose();
@@ -240,6 +245,277 @@ class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
 
   Future<void> _callWorker(String phone, String name) async {
     await launchPhoneCall(context, phone: phone, label: name);
+  }
+
+  Future<void> _payForBooking(BookingModel booking) async {
+    final amountController = TextEditingController(
+      text: booking.agreedPrice != null && booking.agreedPrice! > 0
+          ? booking.agreedPrice!.toStringAsFixed(0)
+          : '',
+    );
+    double? chosenAmount;
+    try {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Pay via Razorpay'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                '${booking.serviceType} with ${booking.workerName}',
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 6),
+              const Text(
+                'Payment stays safely on hold until the job is completed and confirmed.',
+                style: TextStyle(fontSize: 12, color: AppColors.textSecondary),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: amountController,
+                keyboardType:
+                    const TextInputType.numberWithOptions(decimal: true),
+                decoration: const InputDecoration(
+                  labelText: 'Amount (INR, optional override)',
+                  hintText: 'Leave blank to use worker starting fee',
+                  prefixText: '₹ ',
+                ),
+              ),
+            ],
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Proceed to Pay'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      final rawAmount = amountController.text.trim();
+      if (rawAmount.isNotEmpty) {
+        final parsed = double.tryParse(rawAmount);
+        if (parsed == null || parsed < 1) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Enter a valid amount of at least ₹1.'),
+              backgroundColor: AppColors.errorColor,
+            ),
+          );
+          return;
+        }
+        chosenAmount = parsed;
+      }
+    } finally {
+      amountController.dispose();
+    }
+
+    setState(() => _payingBookingIds.add(booking.id));
+    try {
+      final paymentService = ref.read(paymentServiceProvider);
+      final order = await paymentService.createJobPayOrder(
+        booking.id,
+        amountInr: chosenAmount,
+      );
+      final user = ref.read(authProvider).user;
+      late final RazorpayCheckoutResult checkoutRes;
+      if (order.orderId.startsWith('order_dev_')) {
+        if (!mounted) return;
+        final approved = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: const Text('Razorpay Test Simulation'),
+            content: Text(
+              'Total: ₹${order.amountInr.toStringAsFixed(2)}\n'
+              'Platform Fee: ₹${order.commissionInr.toStringAsFixed(2)}\n'
+              'Worker Payout (Held): ₹${order.workerAmountInr.toStringAsFixed(2)}\n\n'
+              'Confirm simulated test payment?',
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Pay Test Order'),
+              ),
+            ],
+          ),
+        );
+        if (approved != true) {
+          throw const RazorpayCheckoutException('Payment cancelled.');
+        }
+        checkoutRes = RazorpayCheckoutResult(
+          paymentId: 'pay_dev_${order.orderId.substring(10)}',
+          orderId: order.orderId,
+          signature: 'sig_dev_${order.orderId}',
+        );
+      } else {
+        checkoutRes = await _razorpayCheckout.openCheckout(
+          keyId: order.keyId,
+          orderId: order.orderId,
+          amountPaise: order.amountPaise,
+          name: 'VillageConnect',
+          description: '${booking.serviceType} (${booking.workerName})',
+          prefillContact: user?.phone,
+          prefillEmail: user?.email,
+        );
+      }
+      await paymentService.verifyPayment(
+        orderId: checkoutRes.orderId,
+        paymentId: checkoutRes.paymentId,
+        signature: checkoutRes.signature,
+      );
+      ref.invalidate(jobPaymentProvider(booking.id));
+      await ref.read(bookingsProvider.notifier).refresh();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Payment verified! Worker payout is safely held until completion.',
+          ),
+          backgroundColor: AppColors.successColor,
+        ),
+      );
+    } on RazorpayCheckoutException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.message),
+          backgroundColor: AppColors.errorColor,
+        ),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.message),
+          backgroundColor: AppColors.errorColor,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('Payment failed: $e'),
+          backgroundColor: AppColors.errorColor,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _payingBookingIds.remove(booking.id));
+      }
+    }
+  }
+
+  Future<void> _confirmCompletionAndRelease(BookingModel booking) async {
+    setState(() => _paymentActionIds.add(booking.id));
+    try {
+      await ref.read(paymentServiceProvider).confirmJobCompletion(booking.id);
+      ref.invalidate(jobPaymentProvider(booking.id));
+      await ref.read(bookingsProvider.notifier).refresh();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Completion confirmed and payout released to worker.'),
+          backgroundColor: AppColors.successColor,
+        ),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.message),
+          backgroundColor: AppColors.errorColor,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _paymentActionIds.remove(booking.id));
+      }
+    }
+  }
+
+  Future<void> _raiseDispute(BookingModel booking) async {
+    final reasonController = TextEditingController();
+    String? reason;
+    try {
+      final submitted = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Raise Payment Dispute'),
+          content: TextField(
+            controller: reasonController,
+            maxLines: 3,
+            decoration: const InputDecoration(
+              labelText: 'Describe the issue (min 5 characters)',
+              hintText: 'E.g. Work was not completed as agreed...',
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Cancel'),
+            ),
+            ElevatedButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.errorColor,
+                foregroundColor: Colors.white,
+              ),
+              child: const Text('Submit Dispute'),
+            ),
+          ],
+        ),
+      );
+      if (submitted != true || !mounted) return;
+      reason = reasonController.text.trim();
+    } finally {
+      reasonController.dispose();
+    }
+
+    if (reason.length < 5) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Please enter at least 5 characters for the dispute.'),
+          backgroundColor: AppColors.errorColor,
+        ),
+      );
+      return;
+    }
+
+    setState(() => _paymentActionIds.add(booking.id));
+    try {
+      await ref.read(paymentServiceProvider).disputeJob(booking.id, reason);
+      ref.invalidate(jobPaymentProvider(booking.id));
+      await ref.read(bookingsProvider.notifier).refresh();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Dispute filed. Payout remains on hold for admin review.'),
+          backgroundColor: Colors.orange,
+        ),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(e.message),
+          backgroundColor: AppColors.errorColor,
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _paymentActionIds.remove(booking.id));
+      }
+    }
   }
 
   Future<void> _editWorkLocation(BookingModel booking) async {
@@ -1613,12 +1889,16 @@ class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
                               ? AppColors.primaryColor.withValues(alpha: 0.12)
                               : Colors.grey.shade100,
                         ),
-                        const Spacer(),
-                        Text(
-                          '${b.preferredDate} • ${b.preferredTime}',
-                          style: const TextStyle(
-                            fontSize: 12,
-                            color: AppColors.textSecondary,
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            '${b.preferredDate} • ${b.preferredTime}',
+                            textAlign: TextAlign.right,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AppColors.textSecondary,
+                            ),
                           ),
                         ),
                       ],
@@ -1721,12 +2001,155 @@ class _CustomerHomeScreenState extends ConsumerState<CustomerHomeScreen> {
                           ),
                       ],
                     ),
+                    _buildBookingPaymentSection(b),
                   ],
                 ),
               );
             },
           );
         },
+      ),
+    );
+  }
+
+  Widget _buildBookingPaymentSection(BookingModel b) {
+    final paymentAsync = ref.watch(jobPaymentProvider(b.id));
+    final payment = paymentAsync.valueOrNull;
+    final isPaying = _payingBookingIds.contains(b.id);
+    final isActing = _paymentActionIds.contains(b.id);
+
+    final canPay = (b.status == 'Accepted' ||
+            b.status == 'OnTheWay' ||
+            b.status == 'Arrived' ||
+            b.status == 'Completed') &&
+        (payment == null ||
+            payment.status == 'created' ||
+            payment.status == 'failed') &&
+        b.disputeStatus != 'resolved_refund';
+
+    final canConfirmRelease = b.status == 'Completed' &&
+        payment != null &&
+        payment.canRelease &&
+        b.customerConfirmedAt == null &&
+        b.disputeStatus != 'open';
+
+    final canDispute = payment != null &&
+        (payment.status == 'paid' || payment.status == 'held') &&
+        b.disputeStatus != 'open' &&
+        (b.status == 'Accepted' ||
+            b.status == 'OnTheWay' ||
+            b.status == 'Arrived' ||
+            b.status == 'Completed');
+
+    if (payment == null &&
+        !canPay &&
+        !canConfirmRelease &&
+        !canDispute &&
+        (b.disputeStatus ?? '').isEmpty) {
+      return const SizedBox.shrink();
+    }
+
+    Color badgeColor = Colors.orange;
+    if (payment != null) {
+      if (payment.status == 'released') {
+        badgeColor = AppColors.successColor;
+      } else if (payment.status == 'refunded' || payment.status == 'failed') {
+        badgeColor = AppColors.errorColor;
+      }
+    }
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (payment != null)
+            Container(
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: badgeColor.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                'Payment: ${payment.displayStatus} • ₹${payment.amountInr.toStringAsFixed(0)}',
+                style: TextStyle(
+                  color: badgeColor,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          if (b.disputeStatus == 'open')
+            Container(
+              margin: const EdgeInsets.only(bottom: 8),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                color: AppColors.errorColor.withValues(alpha: 0.1),
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Text(
+                'Dispute Open: ${b.disputeReason ?? 'Pending admin review'}',
+                style: const TextStyle(
+                  color: AppColors.errorColor,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              if (canPay)
+                ElevatedButton.icon(
+                  onPressed: isPaying ? null : () => _payForBooking(b),
+                  icon: isPaying
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Icon(Icons.payment, size: 16),
+                  label: Text(isPaying ? 'Starting Checkout...' : 'Pay Now'),
+                ),
+              if (canConfirmRelease)
+                ElevatedButton(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.successColor,
+                    foregroundColor: Colors.white,
+                  ),
+                  onPressed:
+                      isActing ? null : () => _confirmCompletionAndRelease(b),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.verified_outlined, size: 16),
+                      SizedBox(width: 8),
+                      Flexible(
+                        child: Text(
+                          'Confirm Release',
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              if (canDispute)
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: AppColors.errorColor,
+                  ),
+                  onPressed: isActing ? null : () => _raiseDispute(b),
+                  icon: const Icon(Icons.report_problem_outlined, size: 16),
+                  label: const Text('Raise Dispute'),
+                ),
+            ],
+          ),
+        ],
       ),
     );
   }

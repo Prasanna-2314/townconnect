@@ -15,6 +15,7 @@ import '../../services/google_maps_api_service.dart';
 import '../../widgets/app_map.dart';
 import '../../widgets/phone_actions.dart';
 import '../chat/chat_screen.dart';
+import 'payout_details_screen.dart';
 
 class WorkerJobDetailScreen extends ConsumerStatefulWidget {
   final int bookingId;
@@ -189,6 +190,27 @@ class _WorkerJobDetailScreenState extends ConsumerState<WorkerJobDetailScreen> {
   }
 
   Future<void> _updateStatus(BookingModel booking, String status) async {
+    if (status == 'Accepted') {
+      final profile = ref.read(myWorkerProfileProvider).valueOrNull;
+      if (profile == null || !profile.isKycActivated) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              profile == null
+                  ? 'Please set up your work profile and payout KYC before accepting jobs.'
+                  : 'Payout KYC is "${profile.kycStatus}". Activate your payout details before accepting jobs.',
+            ),
+            backgroundColor: AppColors.errorColor,
+          ),
+        );
+        await Navigator.of(context).push(
+          MaterialPageRoute(
+            builder: (_) => PayoutDetailsScreen(existingProfile: profile),
+          ),
+        );
+        return;
+      }
+    }
     setState(() => _isUpdatingStatus = true);
     try {
       await ref

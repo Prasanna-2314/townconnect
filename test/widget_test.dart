@@ -10,6 +10,7 @@ import 'package:village_connect/main.dart';
 import 'package:village_connect/models/auth_models.dart';
 import 'package:village_connect/models/booking_model.dart';
 import 'package:village_connect/models/chat_models.dart';
+import 'package:village_connect/models/payment_models.dart';
 import 'package:village_connect/models/worker_model.dart';
 import 'package:village_connect/models/worker_profile_model.dart';
 import 'package:village_connect/providers/auth_provider.dart';
@@ -26,6 +27,7 @@ import 'package:village_connect/screens/customer/notifications_screen.dart';
 import 'package:village_connect/screens/customer/post_requirement_screen.dart';
 import 'package:village_connect/screens/maps/map_screen.dart';
 import 'package:village_connect/screens/worker/edit_work_profile_screen.dart';
+import 'package:village_connect/screens/worker/payout_details_screen.dart';
 import 'package:village_connect/screens/worker/worker_home_screen.dart';
 import 'package:village_connect/screens/worker/worker_profile_screen.dart';
 import 'package:village_connect/services/api_client.dart';
@@ -33,6 +35,7 @@ import 'package:village_connect/services/auth_service.dart';
 import 'package:village_connect/services/booking_service.dart';
 import 'package:village_connect/services/chat_service.dart';
 import 'package:village_connect/services/google_maps_api_service.dart';
+import 'package:village_connect/services/payment_service.dart';
 import 'package:village_connect/services/session_storage.dart';
 import 'package:village_connect/services/worker_service.dart';
 import 'package:village_connect/widgets/app_map.dart';
@@ -85,6 +88,7 @@ void main() {
         workerServiceProvider.overrideWithValue(fakeWorkerService),
         bookingServiceProvider.overrideWithValue(fakeBookingService),
         chatServiceProvider.overrideWithValue(fakeChatService),
+        paymentServiceProvider.overrideWithValue(_FakePaymentService()),
         authProvider.overrideWith(
           (ref) => AuthNotifier(
             authService: fakeService,
@@ -239,6 +243,7 @@ void main() {
           workerServiceProvider.overrideWithValue(_FakeWorkerService()),
           bookingServiceProvider.overrideWithValue(_FakeBookingService()),
           chatServiceProvider.overrideWithValue(_FakeChatService()),
+          paymentServiceProvider.overrideWithValue(_FakePaymentService()),
           authProvider.overrideWith((ref) => authedNotifier),
         ],
         child: const MaterialApp(home: CustomerHomeScreen()),
@@ -326,6 +331,7 @@ void main() {
       const CustomerHomeScreen(),
       const WorkerHomeScreen(),
       const EditWorkProfileScreen(),
+      const PayoutDetailsScreen(),
       const NotificationsScreen(),
       const ChooseVerificationMethodScreen(
         identifier: 'sarah@example.com',
@@ -351,6 +357,7 @@ void main() {
             workerServiceProvider.overrideWithValue(_FakeWorkerService()),
             bookingServiceProvider.overrideWithValue(_FakeBookingService()),
             chatServiceProvider.overrideWithValue(_FakeChatService()),
+            paymentServiceProvider.overrideWithValue(_FakePaymentService()),
             authProvider.overrideWith((ref) => authedNotifier),
           ],
           child: MaterialApp(home: screen),
@@ -375,6 +382,7 @@ void main() {
           workerServiceProvider.overrideWithValue(_FakeWorkerService()),
           bookingServiceProvider.overrideWithValue(_FakeBookingService()),
           chatServiceProvider.overrideWithValue(_FakeChatService()),
+          paymentServiceProvider.overrideWithValue(_FakePaymentService()),
           authProvider.overrideWith((ref) => _PreAuthedNotifier(fakeService)),
         ],
         child: const MaterialApp(home: CustomerHomeScreen()),
@@ -413,6 +421,7 @@ void main() {
           workerServiceProvider.overrideWithValue(_FakeWorkerService()),
           bookingServiceProvider.overrideWithValue(_FakeBookingService()),
           chatServiceProvider.overrideWithValue(_FakeChatService()),
+          paymentServiceProvider.overrideWithValue(_FakePaymentService()),
           authProvider.overrideWith(
             (ref) => _PreAuthedNotifier(fakeService, role: 'Worker'),
           ),
@@ -435,7 +444,7 @@ void main() {
 
     await tester.tap(workerTab('Earnings'));
     await tester.pumpAndSettle();
-    expect(find.text('Estimated Completed Earnings'), findsOneWidget);
+    expect(find.text('Total Earned (Net Payout)'), findsOneWidget);
 
     await tester.tap(workerTab('Messages'));
     await tester.pumpAndSettle();
@@ -585,6 +594,7 @@ void main() {
         isAvailable: true,
         locationLat: 12.9716,
         locationLng: 77.5946,
+        kycStatus: 'activated',
       ),
     );
     final statefulBookings = _StatefulBookingService();
@@ -596,6 +606,7 @@ void main() {
           workerServiceProvider.overrideWithValue(fakeWorkers),
           bookingServiceProvider.overrideWithValue(statefulBookings),
           chatServiceProvider.overrideWithValue(_FakeChatService()),
+          paymentServiceProvider.overrideWithValue(_FakePaymentService()),
           googleMapsApiServiceProvider.overrideWithValue(_FakeGoogleMapsApiService()),
           authProvider.overrideWith(
             (ref) => _PreAuthedNotifier(fakeAuth, role: 'Worker'),
@@ -711,6 +722,159 @@ void main() {
     );
     expect(find.byTooltip('Chat'), findsOneWidget);
 
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'Worker unverified KYC blocks Accept until PayoutDetails submitted, and Earnings tab renders held/released stats',
+      (tester) async {
+    setMobileViewport(tester);
+    final fakeAuth = _FakeAuthService();
+    final fakeWorkers = _FakeWorkerService(
+      initialProfile: const WorkerProfileModel(
+        id: 1,
+        userId: 1,
+        workerName: 'Sarah',
+        workerPhone: '+919876543210',
+        profession: 'Plumber',
+        bio: 'Quick repairs',
+        skills: 'Pipe fitting',
+        experienceYears: 4,
+        serviceArea: 'Mangalore',
+        serviceRadiusKm: 15,
+        languages: 'English',
+        rating: 4.9,
+        completedJobs: 3,
+        startingPrice: 500,
+        isAvailable: true,
+        kycStatus: 'not_submitted',
+      ),
+    );
+    final statefulBookings = _StatefulBookingService();
+    final fakePayments = _FakePaymentService(workerService: fakeWorkers);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authServiceProvider.overrideWithValue(fakeAuth),
+          workerServiceProvider.overrideWithValue(fakeWorkers),
+          bookingServiceProvider.overrideWithValue(statefulBookings),
+          chatServiceProvider.overrideWithValue(_FakeChatService()),
+          paymentServiceProvider.overrideWithValue(fakePayments),
+          googleMapsApiServiceProvider
+              .overrideWithValue(_FakeGoogleMapsApiService()),
+          authProvider.overrideWith(
+            (ref) => _PreAuthedNotifier(fakeAuth, role: 'Worker'),
+          ),
+        ],
+        child: const MaterialApp(home: WorkerHomeScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Payout KYC Required (not_submitted)'), findsOneWidget);
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(BottomNavigationBar),
+        matching: find.text('Jobs'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Scroll down Jobs tab and tap Accept -> redirects to PayoutDetailsScreen and keeps status Requested
+    await tester.drag(
+      find.byWidgetPredicate(
+        (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+      ),
+      const Offset(0, -350),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Accept').first);
+    await tester.tap(find.text('Accept').first);
+    await tester.pumpAndSettle();
+
+    expect(statefulBookings._status, 'Requested');
+    expect(find.text('Payout Details'), findsOneWidget);
+    expect(
+      find.textContaining('Activate your payout details before accepting jobs'),
+      findsOneWidget,
+    );
+    await tester.pump(const Duration(seconds: 5));
+    await tester.pumpAndSettle();
+
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.at(3), 'ABCDE1234F');
+    await tester.ensureVisible(fields.at(4));
+    await tester.enterText(fields.at(4), '123456789012');
+    await tester.ensureVisible(fields.at(5));
+    await tester.enterText(fields.at(5), 'HDFC0001234');
+    await tester.ensureVisible(find.text('Save & Verify Payout Account'));
+    await tester.tap(find.text('Save & Verify Payout Account'));
+    await tester.pumpAndSettle();
+
+    expect(fakePayments.lastSubmittedInput?.pan, 'ABCDE1234F');
+    expect(find.text('Payout KYC Required (not_submitted)'), findsNothing);
+
+    // Switch to Earnings tab and verify held / released / transactions
+    await tester.tap(
+      find.descendant(
+        of: find.byType(BottomNavigationBar),
+        matching: find.text('Earnings'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Total Earned (Net Payout)'), findsOneWidget);
+    expect(find.text('₹540.00'), findsOneWidget);
+    expect(find.text('Pending (Held)'), findsAtLeastNWidgets(1));
+    expect(find.text('₹270.00'), findsAtLeastNWidgets(1));
+    expect(find.text('Released'), findsAtLeastNWidgets(1));
+    expect(find.textContaining('Plumber (#99)'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'Customer Bookings tab shows Pay Now, Confirm & Release Payout, and Raise Dispute actions',
+      (tester) async {
+    setMobileViewport(tester);
+    final fakeAuth = _FakeAuthService();
+    final statefulBookings = _StatefulBookingService().._status = 'Completed';
+    final fakePayments = _FakePaymentService();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authServiceProvider.overrideWithValue(fakeAuth),
+          workerServiceProvider.overrideWithValue(_FakeWorkerService()),
+          bookingServiceProvider.overrideWithValue(statefulBookings),
+          chatServiceProvider.overrideWithValue(_FakeChatService()),
+          paymentServiceProvider.overrideWithValue(fakePayments),
+          authProvider.overrideWith((ref) => _PreAuthedNotifier(fakeAuth)),
+        ],
+        child: const MaterialApp(home: CustomerHomeScreen()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(
+      find.descendant(
+        of: find.byType(BottomNavigationBar),
+        matching: find.text('Bookings'),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Payment: Pending (Held) • ₹600'), findsOneWidget);
+    expect(find.text('Confirm Release'), findsOneWidget);
+    expect(find.text('Raise Dispute'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Confirm Release'));
+    await tester.tap(find.text('Confirm Release'));
+    await tester.pumpAndSettle();
+
+    expect(fakePayments.confirmedBookingId, 99);
+    expect(find.text('Payment: Released • ₹600'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }
@@ -1049,6 +1213,7 @@ class _FakeWorkerService implements WorkerService {
       completedJobs: 0,
       startingPrice: 250,
       isAvailable: true,
+      kycStatus: 'activated',
     );
     return _myProfile!;
   }
@@ -1074,8 +1239,183 @@ class _FakeWorkerService implements WorkerService {
       isAvailable: input.isAvailable,
       locationLat: input.locationLat,
       locationLng: input.locationLng,
+      kycStatus: _myProfile?.kycStatus ?? 'activated',
     );
     return _myProfile!;
+  }
+}
+
+class _FakePaymentService implements PaymentService {
+  final _FakeWorkerService? workerService;
+  PayoutAccountInput? lastSubmittedInput;
+  int? confirmedBookingId;
+  int? disputedBookingId;
+  PaymentModel _bookingPayment = PaymentModel(
+    id: 501,
+    bookingId: 99,
+    customerId: 2,
+    workerProfileId: 1,
+    serviceType: 'Plumber',
+    customerName: 'Prasanna Madhav Naik',
+    workerName: 'Sarah',
+    amountPaise: 60000,
+    commissionPaise: 6000,
+    workerAmountPaise: 54000,
+    currency: 'INR',
+    status: 'held',
+    razorpayOrderId: 'order_test_99',
+    razorpayPaymentId: 'pay_test_99',
+    transferId: 'trf_test_99',
+    transferStatus: 'created',
+    onHold: true,
+    paidAt: DateTime(2026, 1, 1, 10, 0),
+    createdAt: DateTime(2026, 1, 1, 10, 0),
+    updatedAt: DateTime(2026, 1, 1, 10, 0),
+  );
+
+  _FakePaymentService({this.workerService});
+
+  @override
+  Future<WorkerProfileModel> submitPayoutAccount(
+    PayoutAccountInput input,
+  ) async {
+    lastSubmittedInput = input;
+    final current = workerService?._myProfile;
+    final updated = WorkerProfileModel(
+      id: current?.id ?? 1,
+      userId: current?.userId ?? 1,
+      workerName: current?.workerName ?? 'Sarah',
+      workerPhone: current?.workerPhone ?? '+919876543210',
+      profession: current?.profession ?? 'Plumber',
+      bio: current?.bio ?? '',
+      skills: current?.skills ?? '',
+      experienceYears: current?.experienceYears ?? 3,
+      serviceArea: current?.serviceArea ?? 'Mangalore',
+      serviceRadiusKm: current?.serviceRadiusKm ?? 10,
+      languages: current?.languages ?? 'English',
+      rating: current?.rating ?? 4.9,
+      completedJobs: current?.completedJobs ?? 0,
+      startingPrice: current?.startingPrice ?? 500,
+      isAvailable: current?.isAvailable ?? true,
+      razorpayAccountId: 'acc_test_1',
+      kycStatus: 'activated',
+      payoutMethod: (input.upiId ?? '').isNotEmpty ? 'upi' : 'bank',
+      payoutAccountLast4: (input.bankAccountNumber ?? '').length >= 4
+          ? input.bankAccountNumber!
+              .substring(input.bankAccountNumber!.length - 4)
+          : null,
+      payoutIfsc: input.ifscCode,
+      payoutUpiId: input.upiId,
+      payoutBusinessType: input.businessType,
+      payoutBeneficiaryName: input.fullName,
+    );
+    if (workerService != null) {
+      workerService!._myProfile = updated;
+    }
+    return updated;
+  }
+
+  @override
+  Future<WorkerEarningsModel> getWorkerEarnings() async {
+    final heldTx = _bookingPayment;
+    final releasedTx = PaymentModel(
+      id: 502,
+      bookingId: 100,
+      customerId: 2,
+      workerProfileId: 1,
+      serviceType: 'Plumber',
+      customerName: 'Prasanna Madhav Naik',
+      workerName: 'Sarah',
+      amountPaise: 30000,
+      commissionPaise: 3000,
+      workerAmountPaise: 27000,
+      currency: 'INR',
+      status: 'released',
+      razorpayOrderId: 'order_test_100',
+      razorpayPaymentId: 'pay_test_100',
+      transferId: 'trf_test_100',
+      transferStatus: 'processed',
+      onHold: false,
+      paidAt: DateTime(2026, 1, 2, 11, 0),
+      releasedAt: DateTime(2026, 1, 2, 12, 0),
+      createdAt: DateTime(2026, 1, 2, 11, 0),
+      updatedAt: DateTime(2026, 1, 2, 12, 0),
+    );
+    return WorkerEarningsModel(
+      kycStatus: workerService?._myProfile?.kycStatus ?? 'activated',
+      razorpayAccountId: 'acc_test_1',
+      payoutAccountLast4: '9012',
+      totalEarnedPaise: 54000,
+      pendingHeldPaise: 27000,
+      releasedPaise: 27000,
+      totalCommissionPaise: 9000,
+      transactions: [heldTx, releasedTx],
+    );
+  }
+
+  @override
+  Future<JobPayOrderModel> createJobPayOrder(
+    int bookingId, {
+    double? amountInr,
+  }) async {
+    return JobPayOrderModel(
+      paymentId: 501,
+      bookingId: bookingId,
+      orderId: 'order_test_$bookingId',
+      amountPaise: 60000,
+      commissionPaise: 6000,
+      workerAmountPaise: 54000,
+      currency: 'INR',
+      keyId: 'rzp_test_dummy',
+    );
+  }
+
+  @override
+  Future<PaymentModel> verifyPayment({
+    required String orderId,
+    required String paymentId,
+    required String signature,
+  }) async {
+    return _bookingPayment;
+  }
+
+  @override
+  Future<PaymentModel?> getJobPayment(int bookingId) async =>
+      bookingId == 99 ? _bookingPayment : null;
+
+  @override
+  Future<PaymentModel> confirmJobCompletion(int bookingId) async {
+    confirmedBookingId = bookingId;
+    _bookingPayment = PaymentModel(
+      id: _bookingPayment.id,
+      bookingId: _bookingPayment.bookingId,
+      customerId: _bookingPayment.customerId,
+      workerProfileId: _bookingPayment.workerProfileId,
+      serviceType: _bookingPayment.serviceType,
+      customerName: _bookingPayment.customerName,
+      workerName: _bookingPayment.workerName,
+      amountPaise: _bookingPayment.amountPaise,
+      commissionPaise: _bookingPayment.commissionPaise,
+      workerAmountPaise: _bookingPayment.workerAmountPaise,
+      currency: _bookingPayment.currency,
+      status: 'released',
+      razorpayOrderId: _bookingPayment.razorpayOrderId,
+      razorpayPaymentId: _bookingPayment.razorpayPaymentId,
+      transferId: _bookingPayment.transferId,
+      transferStatus: 'processed',
+      onHold: false,
+      paidAt: _bookingPayment.paidAt,
+      releasedAt: DateTime(2026, 1, 1, 12, 0),
+      createdAt: _bookingPayment.createdAt,
+      updatedAt: DateTime(2026, 1, 1, 12, 0),
+    );
+    return _bookingPayment;
+  }
+
+  @override
+  Future<PaymentModel> disputeJob(int bookingId, String reason) async {
+    disputedBookingId = bookingId;
+    return _bookingPayment;
   }
 }
 

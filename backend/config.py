@@ -102,6 +102,10 @@ class Settings:
     twilio_auth_token: str
     twilio_from_number: str
     twilio_verify_service_sid: str
+    razorpay_key_id: str
+    razorpay_key_secret: str
+    razorpay_webhook_secret: str
+    commission_percent: float
 
     @property
     def is_production(self) -> bool:
@@ -147,6 +151,10 @@ def load_settings() -> Settings:
     twilio_auth_token = os.getenv("TWILIO_AUTH_TOKEN", "").strip()
     twilio_from_number = os.getenv("TWILIO_FROM_NUMBER", "").strip()
     twilio_verify_service_sid = os.getenv("TWILIO_VERIFY_SERVICE_SID", "").strip()
+    razorpay_key_id = os.getenv("RAZORPAY_KEY_ID", "").strip()
+    razorpay_key_secret = os.getenv("RAZORPAY_KEY_SECRET", "").strip()
+    razorpay_webhook_secret = os.getenv("RAZORPAY_WEBHOOK_SECRET", "").strip()
+    commission_percent = max(0.0, min(50.0, _get_float("COMMISSION_PERCENT", 10.0)))
 
     # Fail loudly at startup if configured providers are missing required secrets.
     if otp_delivery_mode == "smtp":
@@ -252,6 +260,10 @@ def load_settings() -> Settings:
         twilio_auth_token=twilio_auth_token,
         twilio_from_number=twilio_from_number,
         twilio_verify_service_sid=twilio_verify_service_sid,
+        razorpay_key_id=razorpay_key_id,
+        razorpay_key_secret=razorpay_key_secret,
+        razorpay_webhook_secret=razorpay_webhook_secret,
+        commission_percent=commission_percent,
     )
 
 

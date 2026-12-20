@@ -82,10 +82,22 @@ class WorkerProfile(Base):
     phone_public = Column(String(32), nullable=True)
     location_lat = Column(Float, nullable=True)
     location_lng = Column(Float, nullable=True)
+    razorpay_account_id = Column(String(64), nullable=True, index=True)
+    razorpay_stakeholder_id = Column(String(64), nullable=True)
+    razorpay_product_id = Column(String(64), nullable=True)
+    kyc_status = Column(String(32), nullable=False, default="not_submitted")
+    payout_method = Column(String(16), nullable=True)
+    payout_account_last4 = Column(String(32), nullable=True)
+    payout_ifsc = Column(String(20), nullable=True)
+    payout_upi_id = Column(String(120), nullable=True)
+    payout_business_type = Column(String(32), nullable=False, default="individual")
+    payout_beneficiary_name = Column(String(120), nullable=True)
+    payout_kyc_notes = Column(String(255), nullable=True)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
 
     user = relationship("User", back_populates="worker_profile")
     bookings = relationship("Booking", back_populates="worker_profile", cascade="all, delete-orphan")
+    payments = relationship("Payment", back_populates="worker_profile", cascade="all, delete-orphan")
 
 
 class Booking(Base):
@@ -112,11 +124,17 @@ class Booking(Base):
     worker_lng = Column(Float, nullable=True)
     worker_heading = Column(Float, nullable=True)
     worker_location_updated_at = Column(DateTime(timezone=True), nullable=True)
+    agreed_price = Column(Float, nullable=True)
+    customer_confirmed_at = Column(DateTime(timezone=True), nullable=True)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+    dispute_status = Column(String(32), nullable=True)
+    dispute_reason = Column(String(255), nullable=True)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
     updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
 
     customer = relationship("User", back_populates="customer_bookings")
     worker_profile = relationship("WorkerProfile", back_populates="bookings")
+    payments = relationship("Payment", back_populates="booking", cascade="all, delete-orphan")
 
 
 class Conversation(Base):
@@ -166,3 +184,39 @@ class Requirement(Base):
     time = Column(String)
     budget = Column(Float)
     status = Column(String, default="Open")
+
+
+class Payment(Base):
+    __tablename__ = "payments"
+
+    id = Column(Integer, primary_key=True, index=True)
+    booking_id = Column(Integer, ForeignKey("bookings.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_id = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    worker_profile_id = Column(Integer, ForeignKey("worker_profiles.id", ondelete="CASCADE"), nullable=False, index=True)
+    amount_paise = Column(Integer, nullable=False)
+    commission_paise = Column(Integer, nullable=False)
+    worker_amount_paise = Column(Integer, nullable=False)
+    commission_percent = Column(Float, nullable=False)
+    currency = Column(String(8), nullable=False, default="INR")
+    razorpay_order_id = Column(String(64), unique=True, index=True, nullable=False)
+    razorpay_payment_id = Column(String(64), unique=True, index=True, nullable=True)
+    razorpay_transfer_id = Column(String(64), index=True, nullable=True)
+    razorpay_refund_id = Column(String(64), nullable=True)
+    status = Column(String(32), nullable=False, default="created", index=True)
+    failure_reason = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
+
+    booking = relationship("Booking", back_populates="payments")
+    customer = relationship("User")
+    worker_profile = relationship("WorkerProfile", back_populates="payments")
+
+
+class WebhookEvent(Base):
+    __tablename__ = "webhook_events"
+
+    id = Column(Integer, primary_key=True, index=True)
+    event_id = Column(String(128), unique=True, index=True, nullable=False)
+    event_type = Column(String(64), nullable=False)
+    payload_hash = Column(String(64), nullable=False)
+    processed_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)

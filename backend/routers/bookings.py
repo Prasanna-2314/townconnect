@@ -7,7 +7,9 @@ from sqlalchemy.orm import Session, joinedload
 
 from .. import auth_utils, models, schemas
 from ..database import get_db
+from ..razorpay_client import RazorpayRouteClient, get_razorpay_client
 from .auth import get_current_user
+from .payments import _get_latest_payment_for_booking, refund_booking_payment
 
 router = APIRouter(prefix="/bookings", tags=["bookings"])
 
@@ -476,6 +478,7 @@ def update_booking_status(
     payload: schemas.BookingStatusUpdateRequest,
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user),
+    rzp: RazorpayRouteClient = Depends(get_razorpay_client),
 ):
     booking = _get_booking_or_404(db, booking_id)
     is_customer = booking.customer_id == current_user.id
@@ -516,8 +519,19 @@ def update_booking_status(
             detail=f"Cannot transition booking from '{booking.status}' to '{payload.status}'.",
         )
 
+    if payload.status == "Accepted" and booking.worker_profile is not None:
+        if (booking.worker_profile.kyc_status or "not_submitted") != "activated":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=(
+                    "Complete and activate your Payout KYC before accepting jobs "
+                    f"(current status: {booking.worker_profile.kyc_status or 'not_submitted'})."
+                ),
+            )
+
+    now = auth_utils.utcnow()
     booking.status = payload.status
-    booking.updated_at = auth_utils.utcnow()
+    booking.updated_at = now
 
     if payload.status == "Accepted" and booking.worker_profile is not None:
         if booking.worker_lat is None:
@@ -531,10 +545,27 @@ def update_booking_status(
         booking.worker_heading = None
         booking.worker_location_updated_at = None
 
-    if payload.status == "Completed" and booking.worker_profile is not None:
-        booking.worker_profile.completed_jobs = (
-            booking.worker_profile.completed_jobs or 0
-        ) + 1
+    if payload.status == "Completed":
+        booking.completed_at = now
+        if booking.worker_profile is not None:
+            booking.worker_profile.completed_jobs = (
+                booking.worker_profile.completed_jobs or 0
+            ) + 1
+
+    if payload.status == "Cancelled":
+        existing_payment = _get_latest_payment_for_booking(db, booking.id)
+        if (
+            existing_payment is not None
+            and existing_payment.status in {"paid", "held"}
+            and existing_payment.razorpay_payment_id
+        ):
+            refund_booking_payment(
+                db,
+                booking,
+                existing_payment,
+                rzp,
+                reason=f"Customer cancelled job #{booking.id}",
+            )
 
     db.commit()
     db.refresh(booking)

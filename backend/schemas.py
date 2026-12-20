@@ -268,6 +268,15 @@ class WorkerProfileResponse(BaseModel):
     phone_public: Optional[str] = None
     location_lat: Optional[float] = None
     location_lng: Optional[float] = None
+    razorpay_account_id: Optional[str] = None
+    kyc_status: str = "not_submitted"
+    payout_method: Optional[str] = None
+    payout_account_last4: Optional[str] = None
+    payout_ifsc: Optional[str] = None
+    payout_upi_id: Optional[str] = None
+    payout_business_type: str = "individual"
+    payout_beneficiary_name: Optional[str] = None
+    payout_kyc_notes: Optional[str] = None
     updated_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
@@ -568,3 +577,138 @@ class RequirementResponse(RequirementBase):
     status: str
 
     model_config = ConfigDict(from_attributes=True)
+
+
+KycStatusType = Literal[
+    "not_submitted",
+    "created",
+    "under_review",
+    "activated",
+    "needs_clarification",
+    "rejected",
+]
+
+
+class PayoutAccountCreateRequest(BaseModel):
+    full_name: str = Field(..., min_length=2, max_length=120)
+    phone: str = Field(..., min_length=10, max_length=32)
+    email: str = Field(..., max_length=255)
+    pan: str = Field(..., min_length=10, max_length=10)
+    business_type: Literal[
+        "individual",
+        "proprietorship",
+        "partnership",
+        "private_limited",
+    ] = "individual"
+    bank_account_number: Optional[str] = Field(default=None, max_length=24)
+    ifsc_code: Optional[str] = Field(default=None, max_length=16)
+    upi_id: Optional[str] = Field(default=None, max_length=120)
+
+    @model_validator(mode="after")
+    def validate_payout_fields(self) -> "PayoutAccountCreateRequest":
+        import re
+
+        self.full_name = sanitize_text(self.full_name)
+        if len(self.full_name) < 2:
+            raise ValueError("Full name is required.")
+        if not is_valid_phone(self.phone):
+            raise ValueError("Enter a valid mobile number.")
+        self.phone = normalize_phone(self.phone)
+        if not is_valid_email(self.email):
+            raise ValueError("Enter a valid email address.")
+        self.email = normalize_email(self.email)
+
+        clean_pan = self.pan.strip().upper()
+        if not re.match(r"^[A-Z]{5}[0-9]{4}[A-Z]$", clean_pan):
+            raise ValueError("Enter a valid 10-character PAN (e.g. ABCDE1234F).")
+        self.pan = clean_pan
+
+        acct = self.bank_account_number.strip() if self.bank_account_number else ""
+        ifsc = self.ifsc_code.strip().upper() if self.ifsc_code else ""
+        upi = self.upi_id.strip() if self.upi_id else ""
+
+        if acct:
+            if not re.match(r"^[0-9]{9,18}$", acct):
+                raise ValueError("Bank account number must be 9 to 18 digits.")
+            if not re.match(r"^[A-Z]{4}0[A-Z0-9]{6}$", ifsc):
+                raise ValueError("Enter a valid 11-character IFSC code (e.g. HDFC0001234).")
+            self.bank_account_number = acct
+            self.ifsc_code = ifsc
+            self.upi_id = None
+        elif upi:
+            if not re.match(r"^[a-zA-Z0-9._-]{2,}@[a-zA-Z0-9._-]{2,}$", upi):
+                raise ValueError("Enter a valid UPI ID (e.g. name@okaxis).")
+            self.upi_id = upi
+            self.bank_account_number = None
+            self.ifsc_code = None
+        else:
+            raise ValueError("Provide either Bank Account + IFSC or a UPI ID.")
+        return self
+
+
+class JobPayRequest(BaseModel):
+    amount_inr: Optional[float] = Field(default=None, gt=0.0, le=500000.0)
+
+
+class JobPayOrderResponse(BaseModel):
+    payment_id: int
+    booking_id: int
+    order_id: str
+    amount: int
+    commission_paise: int
+    worker_amount_paise: int
+    currency: str = "INR"
+    key_id: str
+
+
+class PaymentVerifyRequest(BaseModel):
+    razorpay_order_id: str = Field(..., min_length=4, max_length=64)
+    razorpay_payment_id: str = Field(..., min_length=4, max_length=64)
+    razorpay_signature: str = Field(..., min_length=16, max_length=256)
+
+
+class PaymentResponse(BaseModel):
+    id: int
+    booking_id: int
+    customer_id: int
+    worker_profile_id: int
+    amount_paise: int
+    commission_paise: int
+    worker_amount_paise: int
+    commission_percent: float
+    currency: str
+    razorpay_order_id: str
+    razorpay_payment_id: Optional[str] = None
+    razorpay_transfer_id: Optional[str] = None
+    razorpay_refund_id: Optional[str] = None
+    status: str
+    failure_reason: Optional[str] = None
+    service_type: str = ""
+    customer_name: str = ""
+    booking_status: str = ""
+    customer_confirmed_at: Optional[datetime] = None
+    dispute_status: Optional[str] = None
+    dispute_reason: Optional[str] = None
+    created_at: datetime
+    updated_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class JobDisputeRequest(BaseModel):
+    reason: str = Field(..., min_length=4, max_length=255)
+
+
+class DisputeResolveRequest(BaseModel):
+    decision: Literal["release", "refund"]
+
+
+class WorkerEarningsResponse(BaseModel):
+    kyc_status: str
+    razorpay_account_id: Optional[str] = None
+    payout_account_last4: Optional[str] = None
+    total_earned_paise: int
+    pending_held_paise: int
+    released_paise: int
+    total_commission_paise: int
+    transactions: list[PaymentResponse] = []

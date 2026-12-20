@@ -6,7 +6,14 @@ from sqlalchemy.orm import Session, joinedload
 
 from .. import auth_utils, models, schemas
 from ..database import get_db
+from ..razorpay_client import (
+    RazorpayApiError,
+    RazorpayRouteClient,
+    get_razorpay_client,
+    map_razorpay_error_to_http,
+)
 from .auth import get_current_user
+from .payments import _serialize_payment
 
 router = APIRouter(prefix="/workers", tags=["workers"])
 
@@ -41,6 +48,15 @@ def _serialize_worker_profile(profile: models.WorkerProfile) -> schemas.WorkerPr
         phone_public=profile.phone_public,
         location_lat=profile.location_lat,
         location_lng=profile.location_lng,
+        razorpay_account_id=profile.razorpay_account_id,
+        kyc_status=profile.kyc_status or "not_submitted",
+        payout_method=profile.payout_method,
+        payout_account_last4=profile.payout_account_last4,
+        payout_ifsc=profile.payout_ifsc,
+        payout_upi_id=profile.payout_upi_id,
+        payout_business_type=profile.payout_business_type or "individual",
+        payout_beneficiary_name=profile.payout_beneficiary_name,
+        payout_kyc_notes=profile.payout_kyc_notes,
         updated_at=profile.updated_at,
     )
 
@@ -230,3 +246,155 @@ def create_or_update_worker_profile_compat(
         ),
     )
     return _serialize_worker_profile(upserted)
+
+
+@router.post("/payout-account", response_model=schemas.WorkerProfileResponse)
+def setup_worker_payout_account(
+    payload: schemas.PayoutAccountCreateRequest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+    rzp: RazorpayRouteClient = Depends(get_razorpay_client),
+):
+    _require_worker(current_user)
+    profile = (
+        db.query(models.WorkerProfile)
+        .options(joinedload(models.WorkerProfile.user))
+        .filter(models.WorkerProfile.user_id == current_user.id)
+        .first()
+    )
+    if profile is None:
+        profile = models.WorkerProfile(
+            user_id=current_user.id,
+            profession="Other",
+            starting_price=0.0,
+            updated_at=auth_utils.utcnow(),
+        )
+        db.add(profile)
+        db.commit()
+        db.refresh(profile)
+
+    try:
+        account_resp = rzp.create_linked_account(
+            reference_id=f"worker_{current_user.id}",
+            email=payload.email,
+            phone=payload.phone,
+            legal_business_name=payload.full_name,
+            business_type=payload.business_type,
+            contact_name=payload.full_name,
+        )
+        account_id = account_resp["id"]
+
+        stakeholder_resp = rzp.create_stakeholder(
+            account_id=account_id,
+            name=payload.full_name,
+            email=payload.email,
+            phone=payload.phone,
+            pan=payload.pan,
+        )
+        product_resp = rzp.request_and_configure_route_product(
+            account_id=account_id,
+            beneficiary_name=payload.full_name,
+            bank_account_number=payload.bank_account_number,
+            ifsc_code=payload.ifsc_code,
+            upi_id=payload.upi_id,
+        )
+    except RazorpayApiError as exc:
+        raise map_razorpay_error_to_http(exc) from exc
+
+    raw_kyc = (
+        (product_resp.get("activation_status") or account_resp.get("status") or "created")
+        .strip()
+        .lower()
+    )
+    if raw_kyc not in {
+        "created",
+        "under_review",
+        "activated",
+        "needs_clarification",
+        "rejected",
+    }:
+        raw_kyc = "created"
+
+    # Never store the full bank account number or PAN; keep only last 4 digits / masked UPI.
+    if payload.bank_account_number:
+        payout_method = "bank"
+        last4 = payload.bank_account_number[-4:]
+    else:
+        payout_method = "upi"
+        last4 = payload.upi_id
+
+    profile.razorpay_account_id = account_id
+    profile.razorpay_stakeholder_id = stakeholder_resp.get("id")
+    profile.razorpay_product_id = product_resp.get("id")
+    profile.kyc_status = raw_kyc
+    profile.payout_method = payout_method
+    profile.payout_account_last4 = last4
+    profile.payout_ifsc = payload.ifsc_code
+    profile.payout_upi_id = payload.upi_id
+    profile.payout_business_type = payload.business_type
+    profile.payout_beneficiary_name = payload.full_name
+    profile.updated_at = auth_utils.utcnow()
+    db.commit()
+    db.refresh(profile)
+    profile = (
+        db.query(models.WorkerProfile)
+        .options(joinedload(models.WorkerProfile.user))
+        .filter(models.WorkerProfile.id == profile.id)
+        .first()
+    )
+    return _serialize_worker_profile(profile)
+
+
+@router.get("/me/earnings", response_model=schemas.WorkerEarningsResponse)
+def get_my_worker_earnings(
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user),
+):
+    _require_worker(current_user)
+    profile = (
+        db.query(models.WorkerProfile)
+        .filter(models.WorkerProfile.user_id == current_user.id)
+        .first()
+    )
+    if profile is None:
+        return schemas.WorkerEarningsResponse(
+            kyc_status="not_submitted",
+            total_earned_paise=0,
+            pending_held_paise=0,
+            released_paise=0,
+            total_commission_paise=0,
+            transactions=[],
+        )
+
+    rows = (
+        db.query(models.Payment)
+        .options(
+            joinedload(models.Payment.booking).joinedload(models.Booking.customer),
+            joinedload(models.Payment.customer),
+        )
+        .filter(models.Payment.worker_profile_id == profile.id)
+        .order_by(models.Payment.created_at.desc(), models.Payment.id.desc())
+        .all()
+    )
+
+    total_earned = sum(
+        p.worker_amount_paise for p in rows if p.status in {"paid", "held", "released"}
+    )
+    pending_held = sum(
+        p.worker_amount_paise for p in rows if p.status in {"paid", "held"}
+    )
+    released = sum(p.worker_amount_paise for p in rows if p.status == "released")
+    total_commission = sum(
+        p.commission_paise for p in rows if p.status in {"paid", "held", "released"}
+    )
+
+    return schemas.WorkerEarningsResponse(
+        kyc_status=profile.kyc_status or "not_submitted",
+        razorpay_account_id=profile.razorpay_account_id,
+        payout_account_last4=profile.payout_account_last4,
+        total_earned_paise=total_earned,
+        pending_held_paise=pending_held,
+        released_paise=released,
+        total_commission_paise=total_commission,
+        transactions=[_serialize_payment(p) for p in rows],
+    )

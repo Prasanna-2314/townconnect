@@ -19,6 +19,15 @@ class WorkerProfileModel {
   final double? locationLat;
   final double? locationLng;
   final DateTime? updatedAt;
+  final String? razorpayAccountId;
+  final String kycStatus;
+  final String? payoutMethod;
+  final String? payoutAccountLast4;
+  final String? payoutIfsc;
+  final String? payoutUpiId;
+  final String payoutBusinessType;
+  final String? payoutBeneficiaryName;
+  final String? payoutKycNotes;
 
   const WorkerProfileModel({
     required this.id,
@@ -39,7 +48,18 @@ class WorkerProfileModel {
     this.locationLat,
     this.locationLng,
     this.updatedAt,
+    this.razorpayAccountId,
+    this.kycStatus = 'not_submitted',
+    this.payoutMethod,
+    this.payoutAccountLast4,
+    this.payoutIfsc,
+    this.payoutUpiId,
+    this.payoutBusinessType = 'individual',
+    this.payoutBeneficiaryName,
+    this.payoutKycNotes,
   });
+
+  bool get isKycActivated => kycStatus == 'activated';
 
   factory WorkerProfileModel.fromJson(Map<String, dynamic> json) {
     return WorkerProfileModel(
@@ -63,6 +83,16 @@ class WorkerProfileModel {
       updatedAt: json['updated_at'] != null
           ? DateTime.tryParse(json['updated_at'].toString())
           : null,
+      razorpayAccountId: json['razorpay_account_id'] as String?,
+      kycStatus: (json['kyc_status'] as String?) ?? 'not_submitted',
+      payoutMethod: json['payout_method'] as String?,
+      payoutAccountLast4: json['payout_account_last4'] as String?,
+      payoutIfsc: json['payout_ifsc'] as String?,
+      payoutUpiId: json['payout_upi_id'] as String?,
+      payoutBusinessType:
+          (json['payout_business_type'] as String?) ?? 'individual',
+      payoutBeneficiaryName: json['payout_beneficiary_name'] as String?,
+      payoutKycNotes: json['payout_kyc_notes'] as String?,
     );
   }
 

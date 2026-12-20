@@ -287,6 +287,13 @@ def test_phone_visibility_and_tracking_privacy_rules(client_db_and_uploads):
     )
     assert wp_res.status_code == 200
     wp_id = wp_res.json()["id"]
+    db = session_factory()
+    try:
+        wp = db.query(models.WorkerProfile).filter(models.WorkerProfile.id == wp_id).first()
+        wp.kyc_status = "activated"
+        db.commit()
+    finally:
+        db.close()
 
     # Worker list exposes worker phone to customers, NEVER any customer phone
     workers_list = client.get("/workers/", headers=cust_headers).json()

@@ -9,6 +9,7 @@ import 'package:intl/intl.dart';
 import '../../core/constants/app_colors.dart';
 import '../../models/booking_model.dart';
 import '../../models/chat_models.dart';
+import '../../models/payment_models.dart';
 import '../../models/worker_model.dart';
 import '../../models/worker_profile_model.dart';
 import '../../providers/auth_provider.dart';
@@ -21,6 +22,7 @@ import '../../widgets/auth_guard.dart';
 import '../../widgets/phone_actions.dart';
 import '../chat/chat_screen.dart';
 import 'edit_work_profile_screen.dart';
+import 'payout_details_screen.dart';
 import 'worker_job_detail_screen.dart';
 
 class WorkerHomeScreen extends ConsumerStatefulWidget {
@@ -252,6 +254,14 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
     );
   }
 
+  Future<void> _openPayoutDetails(WorkerProfileModel? currentProfile) async {
+    await Navigator.of(context).push<WorkerProfileModel>(
+      MaterialPageRoute(
+        builder: (_) => PayoutDetailsScreen(existingProfile: currentProfile),
+      ),
+    );
+  }
+
   Future<void> _toggleAvailability(
     bool newValue,
     WorkerProfileModel? profile,
@@ -318,6 +328,23 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
   }
 
   Future<void> _updateBookingStatus(BookingModel booking, String status) async {
+    if (status == 'Accepted') {
+      final profile = ref.read(myWorkerProfileProvider).valueOrNull;
+      if (profile == null || !profile.isKycActivated) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              profile == null
+                  ? 'Please set up your work profile and payout KYC before accepting jobs.'
+                  : 'Payout KYC is "${profile.kycStatus}". Activate your payout details before accepting jobs.',
+            ),
+            backgroundColor: AppColors.errorColor,
+          ),
+        );
+        await _openPayoutDetails(profile);
+        return;
+      }
+    }
     setState(() => _updatingBookingIds.add(booking.id));
     try {
       if (status == 'Accepted' || status == 'OnTheWay') {
@@ -408,6 +435,7 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
   }
 
   Future<void> _refreshAll() async {
+    ref.invalidate(workerEarningsProvider);
     await Future.wait([
       ref.read(myWorkerProfileProvider.notifier).refresh(),
       ref.read(bookingsProvider.notifier).refresh(),
@@ -420,6 +448,7 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
     final user = ref.watch(authProvider).user;
     final profileAsync = ref.watch(myWorkerProfileProvider);
     final bookingsAsync = ref.watch(bookingsProvider);
+    final earningsAsync = ref.watch(workerEarningsProvider);
     final conversationsAsync = ref.watch(conversationsProvider);
     final unreadMessagesCount = ref.watch(unreadCountProvider);
     final bookings = bookingsAsync.valueOrNull ?? const <BookingModel>[];
@@ -506,7 +535,7 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
           children: [
             _buildDashboardTab(user?.name ?? 'Worker', profileAsync, bookingsAsync),
             _buildJobsTab(bookingsAsync),
-            _buildEarningsTab(profileAsync.valueOrNull, bookings),
+            _buildEarningsTab(profileAsync.valueOrNull, earningsAsync),
             _buildMessagesTab(conversationsAsync),
             _buildProfileTab(user?.name ?? 'Worker', user?.email ?? '',
                 user?.phone ?? '', profileAsync),
@@ -670,6 +699,10 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
 
           // My Work Profile Card
           _buildWorkProfileSummaryCard(profileAsync),
+          if (profile == null || !profile.isKycActivated) ...[
+            const SizedBox(height: 12),
+            _buildKycStatusBanner(profile),
+          ],
           const SizedBox(height: 20),
 
           // Stats Grid
@@ -911,6 +944,7 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
 
   Widget _buildJobsTab(AsyncValue<List<BookingModel>> bookingsAsync) {
     final filterOptions = ['All', 'Pending', 'Active', 'History'];
+    final profile = ref.watch(myWorkerProfileProvider).valueOrNull;
     return bookingsAsync.when(
       loading: () => const Center(child: CircularProgressIndicator()),
       error: (err, _) => Center(
@@ -962,6 +996,11 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
                 ),
               ),
               const SizedBox(height: 12),
+              if (profile == null || !profile.isKycActivated)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: _buildKycStatusBanner(profile),
+                ),
               if (_locationPermissionDenied)
                 Container(
                   margin: const EdgeInsets.only(bottom: 12),
@@ -1341,98 +1380,308 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
     );
   }
 
-  Widget _buildEarningsTab(
-    WorkerProfileModel? profile,
-    List<BookingModel> bookings,
-  ) {
-    final completed =
-        bookings.where((b) => b.status == 'Completed').toList();
-    final baseRate = profile?.startingPrice ?? 0;
-    final estimatedTotal = completed.length * baseRate;
+  Widget _buildKycStatusBanner(WorkerProfileModel? profile) {
+    final status = profile?.kycStatus ?? 'not_submitted';
+    String subtitle;
+    switch (status) {
+      case 'created':
+      case 'under_review':
+        subtitle =
+            'Your Razorpay linked payout account is $status. You can accept jobs once KYC is activated.';
+        break;
+      case 'needs_clarification':
+      case 'rejected':
+        subtitle = (profile?.payoutKycNotes ?? '').isNotEmpty
+            ? profile!.payoutKycNotes!
+            : 'Payout KYC needs attention before you can accept jobs.';
+        break;
+      default:
+        subtitle =
+            'Add your PAN and bank/UPI payout details to accept jobs and receive split payments.';
+        break;
+    }
 
-    return ListView(
-      padding: const EdgeInsets.all(20),
-      children: [
-        Container(
-          padding: const EdgeInsets.all(20),
-          decoration: BoxDecoration(
-            color: AppColors.primaryColor,
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                'Estimated Completed Earnings',
-                style: TextStyle(color: Colors.white70, fontSize: 13),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                '₹${estimatedTotal.toStringAsFixed(0)}',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 30,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                '${completed.length} completed job(s) × ₹${baseRate.toStringAsFixed(0)} starting fee',
-                style: const TextStyle(color: Colors.white70, fontSize: 12),
-              ),
-              const SizedBox(height: 14),
-              ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: Colors.white,
-                  foregroundColor: AppColors.primaryDark,
-                ),
-                onPressed: () {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(
-                      content: Text('Instant bank payout integration coming soon.'),
-                    ),
-                  );
-                },
-                icon: const Icon(Icons.account_balance),
-                label: const Text('Withdraw Payout'),
-              ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 20),
-        const Text(
-          'Completed Jobs History',
-          style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
-        ),
-        const SizedBox(height: 10),
-        if (completed.isEmpty)
-          _buildEmptyStateCard(
-            icon: Icons.payments_outlined,
-            title: 'No completed jobs yet',
-            subtitle: 'Completed service bookings will appear here.',
-          )
-        else
-          ...completed.map(
-            (b) => Card(
-              margin: const EdgeInsets.only(bottom: 10),
-              child: ListTile(
-                leading: const CircleAvatar(
-                  backgroundColor: Color(0xFFE8F5E9),
-                  child: Icon(Icons.check, color: AppColors.primaryColor),
-                ),
-                title: Text('${b.serviceType} • ${b.customerName}'),
-                subtitle: Text('${b.preferredDate} • ${b.preferredTime}'),
-                trailing: Text(
-                  '₹${baseRate.toStringAsFixed(0)}',
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.amber.shade50,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.amber.shade300),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Icon(Icons.account_balance_outlined,
+              color: Colors.deepOrange, size: 22),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Payout KYC Required ($status)',
                   style: const TextStyle(
                     fontWeight: FontWeight.bold,
-                    color: AppColors.primaryColor,
+                    fontSize: 13,
+                    color: AppColors.textPrimary,
                   ),
                 ),
-              ),
+                const SizedBox(height: 4),
+                Text(
+                  subtitle,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: AppColors.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                OutlinedButton(
+                  onPressed: () => _openPayoutDetails(profile),
+                  child: Text(
+                    status == 'not_submitted'
+                        ? 'Add Payout Details'
+                        : 'View Payout Details',
+                  ),
+                ),
+              ],
             ),
           ),
-      ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildEarningsTab(
+    WorkerProfileModel? profile,
+    AsyncValue<WorkerEarningsModel?> earningsAsync,
+  ) {
+    return RefreshIndicator(
+      onRefresh: () async {
+        ref.invalidate(workerEarningsProvider);
+        await ref.read(workerEarningsProvider.future);
+      },
+      child: earningsAsync.when(
+        loading: () => const Center(child: CircularProgressIndicator()),
+        error: (err, _) => ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            _buildErrorCard(
+              err.toString(),
+              onRetry: () => ref.invalidate(workerEarningsProvider),
+            ),
+          ],
+        ),
+        data: (earnings) {
+          final totalEarned = earnings?.totalEarnedInr ?? 0;
+          final pendingHeld = earnings?.pendingHeldInr ?? 0;
+          final released = earnings?.releasedInr ?? 0;
+          final transactions = earnings?.transactions ?? const <PaymentModel>[];
+          final kycStatus =
+              earnings?.kycStatus ?? profile?.kycStatus ?? 'not_submitted';
+          final last4 =
+              earnings?.payoutAccountLast4 ?? profile?.payoutAccountLast4;
+
+          return ListView(
+            padding: const EdgeInsets.all(20),
+            children: [
+              Container(
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  color: AppColors.primaryColor,
+                  borderRadius: BorderRadius.circular(16),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Total Earned (Net Payout)',
+                      style: TextStyle(color: Colors.white70, fontSize: 13),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '₹${totalEarned.toStringAsFixed(2)}',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 30,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      'KYC: $kycStatus'
+                      '${(last4 ?? '').isNotEmpty ? ' • Bank XXXX$last4' : ''}',
+                      style:
+                          const TextStyle(color: Colors.white70, fontSize: 12),
+                    ),
+                    const SizedBox(height: 14),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Pending (Held)',
+                                  style: TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 11,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '₹${pendingHeld.toStringAsFixed(2)}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 16,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.14),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                const Text(
+                                  'Released',
+                                  style: TextStyle(
+                                    color: Colors.white70,
+                                    fontSize: 11,
+                                  ),
+                                ),
+                                const SizedBox(height: 2),
+                                Text(
+                                  '₹${released.toStringAsFixed(2)}',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 16,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: Colors.white,
+                        foregroundColor: AppColors.primaryDark,
+                      ),
+                      onPressed: () => _openPayoutDetails(profile),
+                      icon: const Icon(Icons.account_balance),
+                      label: const Text('Payout Account Details'),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 20),
+              const Text(
+                'Payout Transactions',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 10),
+              if (transactions.isEmpty)
+                _buildEmptyStateCard(
+                  icon: Icons.payments_outlined,
+                  title: 'No payout transactions yet',
+                  subtitle:
+                      'Customer payments and split settlements will appear here.',
+                )
+              else
+                ...transactions.map((tx) {
+                  final txDate = DateFormat('dd MMM yyyy, hh:mm a')
+                      .format((tx.paidAt ?? tx.createdAt).toLocal());
+                  final jobTitle = (tx.serviceType ?? '').isNotEmpty
+                      ? '${tx.serviceType} (#${tx.bookingId})'
+                      : 'Job #${tx.bookingId}';
+                  final statusColor = tx.status == 'released'
+                      ? AppColors.successColor
+                      : (tx.status == 'refunded' || tx.status == 'failed')
+                          ? AppColors.errorColor
+                          : Colors.orange;
+                  return Card(
+                    margin: const EdgeInsets.only(bottom: 10),
+                    child: Padding(
+                      padding: const EdgeInsets.all(14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  jobTitle,
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.bold,
+                                    fontSize: 14,
+                                  ),
+                                ),
+                              ),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: statusColor.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                                child: Text(
+                                  tx.displayStatus,
+                                  style: TextStyle(
+                                    color: statusColor,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            'Paid: ₹${tx.amountInr.toStringAsFixed(2)} • '
+                            'Commission: ₹${tx.commissionInr.toStringAsFixed(2)} • '
+                            'Your Payout: ₹${tx.workerAmountInr.toStringAsFixed(2)}',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              color: AppColors.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            txDate,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              color: AppColors.textSecondary,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                }),
+            ],
+          );
+        },
+      ),
     );
   }
 
@@ -1897,6 +2146,27 @@ class _WorkerHomeScreenState extends ConsumerState<WorkerHomeScreen> {
           ),
           trailing: const Icon(Icons.chevron_right),
           onTap: () => _openEditProfile(profile),
+        ),
+        const SizedBox(height: 10),
+        ListTile(
+          tileColor: AppColors.surfaceColor,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: BorderSide(color: Colors.grey.shade200),
+          ),
+          leading: const Icon(
+            Icons.account_balance_outlined,
+            color: AppColors.primaryColor,
+          ),
+          title: const Text('Payout Details'),
+          subtitle: Text(
+            profile?.isKycActivated == true
+                ? 'KYC Activated'
+                    '${(profile?.payoutAccountLast4 ?? '').isNotEmpty ? ' • XXXX${profile!.payoutAccountLast4}' : ''}'
+                : 'KYC: ${profile?.kycStatus ?? 'not_submitted'}',
+          ),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => _openPayoutDetails(profile),
         ),
         const SizedBox(height: 10),
         ListTile(

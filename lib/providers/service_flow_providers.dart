@@ -3,10 +3,12 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/booking_model.dart';
+import '../models/payment_models.dart';
 import '../models/worker_profile_model.dart';
 import '../services/api_client.dart';
 import '../services/booking_service.dart';
 import '../services/google_maps_api_service.dart';
+import '../services/payment_service.dart';
 import '../services/worker_service.dart';
 import 'auth_provider.dart';
 
@@ -22,6 +24,10 @@ final workerServiceProvider = Provider<WorkerService>(
 
 final bookingServiceProvider = Provider<BookingService>(
   (ref) => BookingService(ref.watch(apiClientProvider)),
+);
+
+final paymentServiceProvider = Provider<PaymentService>(
+  (ref) => PaymentService(ref.watch(apiClientProvider)),
 );
 
 class MyWorkerProfileNotifier extends AsyncNotifier<WorkerProfileModel?> {
@@ -63,6 +69,17 @@ class MyWorkerProfileNotifier extends AsyncNotifier<WorkerProfileModel?> {
           locationLng: locationLng,
         );
     state = AsyncData(updated);
+    ref.invalidate(workersListProvider);
+    return updated;
+  }
+
+  Future<WorkerProfileModel> submitPayoutAccount(
+    PayoutAccountInput input,
+  ) async {
+    final updated =
+        await ref.read(paymentServiceProvider).submitPayoutAccount(input);
+    state = AsyncData(updated);
+    ref.invalidate(workerEarningsProvider);
     ref.invalidate(workersListProvider);
     return updated;
   }
@@ -177,9 +194,11 @@ class BookingsNotifier extends AsyncNotifier<List<BookingModel>> {
         if (item.id == bookingId) updated else item,
     ]);
     ref.invalidate(trackingProvider(bookingId));
-    if (status == 'Completed') {
+    if (status == 'Completed' || status == 'Cancelled') {
       ref.invalidate(myWorkerProfileProvider);
       ref.invalidate(workersListProvider);
+      ref.invalidate(workerEarningsProvider);
+      ref.invalidate(jobPaymentProvider(bookingId));
     }
     return updated;
   }
@@ -230,6 +249,11 @@ class BookingsNotifier extends AsyncNotifier<List<BookingModel>> {
               approxLng: item.approxLng,
               distanceKm: item.distanceKm,
               status: item.status,
+              agreedPrice: item.agreedPrice,
+              customerConfirmedAt: item.customerConfirmedAt,
+              completedAt: item.completedAt,
+              disputeStatus: item.disputeStatus,
+              disputeReason: item.disputeReason,
               customerLat: item.customerLat,
               customerLng: item.customerLng,
               workerLat: tracking.workerLat,
@@ -251,6 +275,24 @@ final bookingsProvider =
     AsyncNotifierProvider<BookingsNotifier, List<BookingModel>>(
   BookingsNotifier.new,
 );
+
+final workerEarningsProvider =
+    FutureProvider.autoDispose<WorkerEarningsModel?>((ref) async {
+  final user = ref.watch(authProvider.select((s) => s.user));
+  if (user == null || user.role != 'Worker') {
+    return null;
+  }
+  return ref.read(paymentServiceProvider).getWorkerEarnings();
+});
+
+final jobPaymentProvider =
+    FutureProvider.autoDispose.family<PaymentModel?, int>((ref, bookingId) async {
+  final user = ref.watch(authProvider.select((s) => s.user));
+  if (user == null) {
+    return null;
+  }
+  return ref.read(paymentServiceProvider).getJobPayment(bookingId);
+});
 
 final trackingProvider =
     StreamProvider.autoDispose.family<BookingTrackingModel, int>(

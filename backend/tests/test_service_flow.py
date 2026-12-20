@@ -364,6 +364,13 @@ def test_booking_lifecycle_ownership_and_tracking(client_and_db):
         headers=worker_headers,
     )
     worker_profile_id = wp_res.json()["id"]
+    db = session_factory()
+    try:
+        wp = db.query(models.WorkerProfile).filter(models.WorkerProfile.id == worker_profile_id).first()
+        wp.kyc_status = "activated"
+        db.commit()
+    finally:
+        db.close()
 
     # Customer creates booking
     booking_res = client.post(

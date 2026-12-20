@@ -82,6 +82,11 @@ class BookingModel {
   final double? approxLng;
   final double? distanceKm;
   final String status;
+  final double? agreedPrice;
+  final DateTime? customerConfirmedAt;
+  final DateTime? completedAt;
+  final String? disputeStatus;
+  final String? disputeReason;
   final double? customerLat;
   final double? customerLng;
   final double? workerLat;
@@ -119,6 +124,11 @@ class BookingModel {
     this.approxLng,
     this.distanceKm,
     required this.status,
+    this.agreedPrice,
+    this.customerConfirmedAt,
+    this.completedAt,
+    this.disputeStatus,
+    this.disputeReason,
     this.customerLat,
     this.customerLng,
     this.workerLat,
@@ -161,6 +171,13 @@ class BookingModel {
       approxLng: (json['approx_lng'] as num?)?.toDouble(),
       distanceKm: (json['distance_km'] as num?)?.toDouble(),
       status: (json['status'] as String?) ?? 'Requested',
+      agreedPrice: (json['agreed_price'] as num?)?.toDouble(),
+      customerConfirmedAt: DateTime.tryParse(
+          json['customer_confirmed_at']?.toString() ?? ''),
+      completedAt:
+          DateTime.tryParse(json['completed_at']?.toString() ?? ''),
+      disputeStatus: json['dispute_status'] as String?,
+      disputeReason: json['dispute_reason'] as String?,
       customerLat: (json['customer_lat'] as num?)?.toDouble(),
       customerLng: (json['customer_lng'] as num?)?.toDouble(),
       workerLat: (json['worker_lat'] as num?)?.toDouble() ??
