@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import 'package:village_connect/main.dart';
+import 'package:village_connect/models/app_version_model.dart';
 import 'package:village_connect/models/auth_models.dart';
 import 'package:village_connect/models/booking_model.dart';
 import 'package:village_connect/models/chat_models.dart';
@@ -31,6 +32,8 @@ import 'package:village_connect/screens/worker/payout_details_screen.dart';
 import 'package:village_connect/screens/worker/worker_home_screen.dart';
 import 'package:village_connect/screens/worker/worker_profile_screen.dart';
 import 'package:village_connect/services/api_client.dart';
+import 'package:village_connect/services/app_update_downloader.dart';
+import 'package:village_connect/services/app_update_service.dart';
 import 'package:village_connect/services/auth_service.dart';
 import 'package:village_connect/services/booking_service.dart';
 import 'package:village_connect/services/chat_service.dart';
@@ -39,6 +42,7 @@ import 'package:village_connect/services/payment_service.dart';
 import 'package:village_connect/services/session_storage.dart';
 import 'package:village_connect/services/worker_service.dart';
 import 'package:village_connect/widgets/app_map.dart';
+import 'package:village_connect/widgets/app_update_dialog.dart';
 import 'package:village_connect/widgets/worker_card.dart';
 
 void main() {
@@ -89,6 +93,7 @@ void main() {
         bookingServiceProvider.overrideWithValue(fakeBookingService),
         chatServiceProvider.overrideWithValue(fakeChatService),
         paymentServiceProvider.overrideWithValue(_FakePaymentService()),
+        appUpdateServiceProvider.overrideWithValue(_FakeAppUpdateService()),
         authProvider.overrideWith(
           (ref) => AuthNotifier(
             authService: fakeService,
@@ -358,6 +363,7 @@ void main() {
             bookingServiceProvider.overrideWithValue(_FakeBookingService()),
             chatServiceProvider.overrideWithValue(_FakeChatService()),
             paymentServiceProvider.overrideWithValue(_FakePaymentService()),
+            appUpdateServiceProvider.overrideWithValue(_FakeAppUpdateService()),
             authProvider.overrideWith((ref) => authedNotifier),
           ],
           child: MaterialApp(home: screen),
@@ -875,6 +881,163 @@ void main() {
 
     expect(fakePayments.confirmedBookingId, 99);
     expect(find.text('Payment: Released • ₹600'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'App launch shows optional Update available dialog when newer version exists',
+      (tester) async {
+    expect(
+      evaluateUpdateRequirement(
+        '1.0.0',
+        const AppVersionInfo(
+          latestVersion: '1.0.0',
+          minRequiredVersion: '1.0.0',
+          apkUrl: '',
+          releaseNotes: '',
+        ),
+      ),
+      UpdateRequirement.none,
+    );
+    expect(
+      evaluateUpdateRequirement(
+        '1.0.0',
+        const AppVersionInfo(
+          latestVersion: '1.2.0',
+          minRequiredVersion: '1.0.0',
+          apkUrl: 'https://example.com/v1.2.0.apk',
+          releaseNotes: 'Bug fixes',
+        ),
+      ),
+      UpdateRequirement.optional,
+    );
+    expect(
+      evaluateUpdateRequirement(
+        '1.0.0',
+        const AppVersionInfo(
+          latestVersion: '1.2.0',
+          minRequiredVersion: '1.1.0',
+          apkUrl: 'https://example.com/v1.2.0.apk',
+          releaseNotes: 'Security fix',
+        ),
+      ),
+      UpdateRequirement.mandatory,
+    );
+
+    setMobileViewport(tester);
+    final fakeAuth = _FakeAuthService();
+    final fakeUpdater = _FakeAppUpdateService(
+      installedVersion: '1.0.0',
+      remoteInfo: const AppVersionInfo(
+        latestVersion: '1.2.0',
+        minRequiredVersion: '1.0.0',
+        apkUrl: 'https://example.com/app-v1.2.0.apk',
+        releaseNotes: '- Faster booking & route fixes',
+      ),
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          authServiceProvider.overrideWithValue(fakeAuth),
+          appUpdateServiceProvider.overrideWithValue(fakeUpdater),
+          authProvider.overrideWith(
+            (ref) => AuthNotifier(
+              authService: fakeAuth,
+              storage: _MemorySessionStorage(),
+              autoRestore: false,
+            ),
+          ),
+        ],
+        child: const VillageConnectApp(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Update available'), findsOneWidget);
+    expect(find.textContaining('Faster booking & route fixes'), findsOneWidget);
+    expect(find.text('Update now'), findsOneWidget);
+    expect(find.text('Later'), findsOneWidget);
+
+    await tester.tap(find.text('Later'));
+    await tester.pumpAndSettle();
+    expect(find.text('Update available'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'Mandatory update hides Later, handles download errors & unknown-sources permission, and launches installer',
+      (tester) async {
+    setMobileViewport(tester);
+    final fakeUpdater = _FakeAppUpdateService(
+      installedVersion: '1.0.0',
+      remoteInfo: const AppVersionInfo(
+        latestVersion: '2.0.0',
+        minRequiredVersion: '1.5.0',
+        apkUrl: 'https://example.com/app-v2.0.0.apk',
+        releaseNotes: 'Critical API migration',
+      ),
+      unknownSourcesGranted: false,
+      failDownloadWith: const AppUpdateException(
+        AppUpdateErrorType.interrupted,
+        'Download was interrupted before completing. Please retry.',
+      ),
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          appUpdateServiceProvider.overrideWithValue(fakeUpdater),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: AppUpdateDialog(
+              checkResult: VersionCheckResult(
+                installedVersion: '1.0.0',
+                remote: AppVersionInfo(
+                  latestVersion: '2.0.0',
+                  minRequiredVersion: '1.5.0',
+                  apkUrl: 'https://example.com/app-v2.0.0.apk',
+                  releaseNotes: 'Critical API migration',
+                ),
+                requirement: UpdateRequirement.mandatory,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Update available'), findsOneWidget);
+    expect(find.text('Later'), findsNothing);
+    expect(find.textContaining('Minimum required version is v1.5.0'),
+        findsOneWidget);
+
+    // 1. Interrupted download shows friendly error & Retry button
+    await tester.tap(find.text('Update now'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Download was interrupted'), findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
+
+    // 2. Retry succeeds download, pauses for unknown-sources permission
+    fakeUpdater.failDownloadWith = null;
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Open Settings'), findsOneWidget);
+    expect(find.text('I Enabled It'), findsOneWidget);
+
+    // 3. Grant permission & verify installer launches
+    await tester.tap(find.text('Open Settings'));
+    await tester.pumpAndSettle();
+    expect(fakeUpdater.openedSettingsCount, 1);
+
+    fakeUpdater.unknownSourcesGranted = true;
+    await tester.tap(find.text('I Enabled It'));
+    await tester.pumpAndSettle();
+
+    expect(fakeUpdater.installedApkPath, '/tmp/townconnect_update.apk');
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }
@@ -1726,4 +1889,65 @@ class _MockHttpClientResponse extends Stream<List<int>>
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _FakeAppUpdateService extends AppUpdateService {
+  final String installedVersion;
+  AppVersionInfo remoteInfo;
+  bool unknownSourcesGranted;
+  AppUpdateException? failDownloadWith;
+  int openedSettingsCount = 0;
+  String? installedApkPath;
+
+  _FakeAppUpdateService({
+    this.installedVersion = '1.0.0',
+    this.remoteInfo = const AppVersionInfo(
+      latestVersion: '1.0.0',
+      minRequiredVersion: '1.0.0',
+      apkUrl: '',
+      releaseNotes: '',
+    ),
+    this.unknownSourcesGranted = true,
+    this.failDownloadWith,
+  }) : super(isAndroidOverride: true);
+
+  @override
+  Future<String> getInstalledVersion() async => installedVersion;
+
+  @override
+  Future<AppVersionInfo> fetchLatestVersion() async => remoteInfo;
+
+  @override
+  Future<AppVersionInfo> updateRemoteVersionConfig(AppVersionInfo info) async {
+    remoteInfo = info;
+    return info;
+  }
+
+  @override
+  Future<String> downloadApk({
+    required String apkUrl,
+    ApkDownloadProgressCallback? onProgress,
+    DownloadCancelToken? cancelToken,
+  }) async {
+    if (failDownloadWith != null) {
+      onProgress?.call(512, 2048);
+      throw failDownloadWith!;
+    }
+    onProgress?.call(1024, 2048);
+    onProgress?.call(2048, 2048);
+    return '/tmp/townconnect_update.apk';
+  }
+
+  @override
+  Future<bool> canRequestPackageInstalls() async => unknownSourcesGranted;
+
+  @override
+  Future<void> openUnknownSourcesSettings() async {
+    openedSettingsCount += 1;
+  }
+
+  @override
+  Future<void> installApk(String filePath) async {
+    installedApkPath = filePath;
+  }
 }

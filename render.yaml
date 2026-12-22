@@ -1,0 +1,45 @@
+services:
+  - type: web
+    name: townconnect-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r backend/requirements.txt
+    startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.10
+      - key: APP_ENV
+        value: production
+      - key: NODE_ENV
+        value: production
+      - key: HTTPS_ONLY
+        value: "false"
+      - key: SECRET_KEY
+        generateValue: true
+      - key: OTP_HMAC_SECRET
+        generateValue: true
+      - key: DATABASE_URL
+        fromDatabase:
+          name: townconnect-db
+          property: connectionString
+      - key: COMMISSION_PERCENT
+        value: "10"
+      - key: OTP_DELIVERY_MODE
+        value: resend
+      - key: SMTP_FROM
+        value: onboarding@resend.dev
+      - key: RESEND_API_KEY
+        sync: false
+      - key: SMS_PROVIDER
+        value: none
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+
+databases:
+  - name: townconnect-db
+    plan: free

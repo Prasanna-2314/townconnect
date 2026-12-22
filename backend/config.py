@@ -216,6 +216,10 @@ def load_settings() -> Settings:
     elif sms_provider != "none":
         raise RuntimeError(f"Unsupported SMS_PROVIDER: {sms_provider}")
 
+    raw_database_url = os.getenv("DATABASE_URL", "sqlite:///./villageconnect.db").strip()
+    if raw_database_url.startswith("postgres://"):
+        raw_database_url = "postgresql://" + raw_database_url[len("postgres://"):]
+
     return Settings(
         app_env=app_env,
         node_env=node_env,
@@ -227,7 +231,7 @@ def load_settings() -> Settings:
         refresh_token_expire_days=_get_int("REFRESH_TOKEN_EXPIRE_DAYS", 7),
         cookie_secure=_get_bool("COOKIE_SECURE", is_prod),
         cookie_samesite=os.getenv("COOKIE_SAMESITE", "lax").strip().lower(),
-        database_url=os.getenv("DATABASE_URL", "sqlite:///./villageconnect.db").strip(),
+        database_url=raw_database_url,
         allowed_origins=_get_list(
             "ALLOWED_ORIGINS",
             ["http://localhost:8080", "http://127.0.0.1:8080"],

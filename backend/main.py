@@ -4,7 +4,7 @@ from fastapi.middleware.httpsredirect import HTTPSRedirectMiddleware
 
 from .config import settings
 from .database import init_db
-from .routers import auth, bookings, chat, dev, payments, requirements, workers
+from .routers import app_version, auth, bookings, chat, dev, payments, requirements, workers
 
 init_db()
 
@@ -25,6 +25,7 @@ app.add_middleware(
 )
 
 app.include_router(auth.router)
+app.include_router(app_version.router)
 app.include_router(workers.router)
 app.include_router(bookings.router)
 app.include_router(payments.router)

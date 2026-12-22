@@ -128,6 +128,18 @@ def init_db() -> None:
                 )
 
     Base.metadata.create_all(bind=engine)
+    with SessionLocal() as db:
+        if db.query(models.AppVersionConfig).filter(models.AppVersionConfig.id == 1).first() is None:
+            db.add(
+                models.AppVersionConfig(
+                    id=1,
+                    latest_version="1.0.0",
+                    min_required_version="1.0.0",
+                    apk_url="",
+                    release_notes="",
+                )
+            )
+            db.commit()
 
 
 def get_db():

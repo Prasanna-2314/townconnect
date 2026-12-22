@@ -1,3 +1,4 @@
+import re
 from datetime import datetime
 from typing import Annotated, Literal, Optional, Union
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -712,3 +713,57 @@ class WorkerEarningsResponse(BaseModel):
     released_paise: int
     total_commission_paise: int
     transactions: list[PaymentResponse] = []
+
+
+def _parse_version_tuple(raw: str) -> tuple[int, ...]:
+    core = raw.strip().split("+", 1)[0]
+    parts = [int(p) for p in core.split(".")]
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts)
+
+
+class AppVersionResponse(BaseModel):
+    latest_version: str
+    min_required_version: str
+    apk_url: str
+    release_notes: str
+    updated_at: Optional[datetime] = None
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AppVersionUpdateRequest(BaseModel):
+    latest_version: str = Field(..., min_length=3, max_length=32)
+    min_required_version: str = Field(..., min_length=3, max_length=32)
+    apk_url: str = Field(default="", max_length=500)
+    release_notes: str = Field(default="", max_length=4000)
+
+    @field_validator("latest_version", "min_required_version")
+    @classmethod
+    def validate_semver(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not re.match(r"^\d+\.\d+\.\d+(\+\d+)?$", cleaned):
+            raise ValueError("Version must follow MAJOR.MINOR.PATCH (e.g. 1.2.0 or 1.2.0+5).")
+        return cleaned
+
+    @field_validator("apk_url")
+    @classmethod
+    def validate_apk_url(cls, value: str) -> str:
+        cleaned = value.strip()
+        if cleaned and not (
+            cleaned.startswith("https://") or cleaned.startswith("http://")
+        ):
+            raise ValueError("apk_url must start with http:// or https://.")
+        return cleaned
+
+    @model_validator(mode="after")
+    def check_version_order(self):
+        if _parse_version_tuple(self.min_required_version) > _parse_version_tuple(
+            self.latest_version
+        ):
+            raise ValueError(
+                "min_required_version cannot be higher than latest_version."
+            )
+        self.release_notes = self.release_notes.strip()
+        return self

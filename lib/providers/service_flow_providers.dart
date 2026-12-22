@@ -6,6 +6,7 @@ import '../models/booking_model.dart';
 import '../models/payment_models.dart';
 import '../models/worker_profile_model.dart';
 import '../services/api_client.dart';
+import '../services/app_update_service.dart';
 import '../services/booking_service.dart';
 import '../services/google_maps_api_service.dart';
 import '../services/payment_service.dart';
@@ -28,6 +29,10 @@ final bookingServiceProvider = Provider<BookingService>(
 
 final paymentServiceProvider = Provider<PaymentService>(
   (ref) => PaymentService(ref.watch(apiClientProvider)),
+);
+
+final appUpdateServiceProvider = Provider<AppUpdateService>(
+  (ref) => AppUpdateService(apiClient: ref.watch(apiClientProvider)),
 );
 
 class MyWorkerProfileNotifier extends AsyncNotifier<WorkerProfileModel?> {

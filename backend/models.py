@@ -220,3 +220,14 @@ class WebhookEvent(Base):
     event_type = Column(String(64), nullable=False)
     payload_hash = Column(String(64), nullable=False)
     processed_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class AppVersionConfig(Base):
+    __tablename__ = "app_version_config"
+
+    id = Column(Integer, primary_key=True, index=True)
+    latest_version = Column(String(32), nullable=False, default="1.0.0")
+    min_required_version = Column(String(32), nullable=False, default="1.0.0")
+    apk_url = Column(String(500), nullable=False, default="")
+    release_notes = Column(Text, nullable=False, default="")
+    updated_at = Column(DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow)
