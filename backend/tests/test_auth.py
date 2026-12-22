@@ -536,6 +536,59 @@ class AuthFlowTests(unittest.TestCase):
         status, _, _ = self._request("GET", "/auth/me", token=new_login["access_token"])
         self.assertEqual(status, 401)
 
+    def test_brevo_email_dispatch(self) -> None:
+        from unittest.mock import patch
+        from backend import config as cfg
+        from backend.services import email_service
+
+        captured = {}
+
+        class _FakeResp:
+            status = 201
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def read(self):
+                return json.dumps({"messageId": "<brevo-msg-1>"}).encode("utf-8")
+
+        def _fake_urlopen(req, timeout=15):
+            captured["url"] = req.full_url
+            captured["headers"] = dict(req.header_items())
+            captured["body"] = json.loads(req.data.decode("utf-8"))
+            return _FakeResp()
+
+        patched_settings = cfg.Settings(
+            **{
+                **cfg.settings.__dict__,
+                "otp_delivery_mode": "brevo",
+                "brevo_api_key": "xkeysib-test-123",
+                "smtp_from": "VillageConnect <sender@gmail.com>",
+            }
+        )
+        with patch.object(email_service, "settings", patched_settings), patch.object(
+            urllib.request, "urlopen", _fake_urlopen
+        ):
+            res = email_service._dispatch_single_channel(
+                "email",
+                "anynewuser@gmail.com",
+                "+919876543210",
+                "New User",
+                "123456",
+                "signup",
+                5,
+            )
+
+        self.assertEqual(res["provider"], "brevo")
+        self.assertEqual(res["message_id"], "<brevo-msg-1>")
+        self.assertEqual(captured["url"], "https://api.brevo.com/v3/smtp/email")
+        self.assertEqual(captured["body"]["to"], [{"email": "anynewuser@gmail.com"}])
+        self.assertEqual(captured["body"]["sender"]["email"], "sender@gmail.com")
+        self.assertIn("123456", captured["body"]["textContent"])
+
 
 if __name__ == "__main__":
     unittest.main()

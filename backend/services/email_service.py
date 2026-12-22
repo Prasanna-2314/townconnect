@@ -1,6 +1,7 @@
 import base64
 from dataclasses import dataclass
 from email.message import EmailMessage
+from email.utils import parseaddr
 import html
 import json
 import logging
@@ -156,6 +157,37 @@ def _send_email_via_resend(to_email: str, subject: str, plain_body: str, html_bo
         return {"provider": "resend", "status": str(resp.status), "message_id": str(parsed.get("id"))}
 
 
+def _send_email_via_brevo(to_email: str, subject: str, plain_body: str, html_body: str) -> Dict[str, str]:
+    sender_name, sender_email = parseaddr(settings.smtp_from)
+    if not sender_email:
+        sender_email = settings.smtp_from.strip()
+    payload = json.dumps(
+        {
+            "sender": {"name": sender_name or "VillageConnect", "email": sender_email},
+            "to": [{"email": to_email}],
+            "subject": subject,
+            "htmlContent": html_body,
+            "textContent": plain_body,
+        }
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        "https://api.brevo.com/v3/smtp/email",
+        data=payload,
+        headers={
+            "api-key": settings.brevo_api_key,
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        raw = resp.read().decode("utf-8", errors="ignore")
+        parsed = json.loads(raw) if raw else {}
+        if resp.status not in (200, 201, 202) or not parsed.get("messageId"):
+            raise RuntimeError(f"Brevo rejected message ({resp.status}): {raw}")
+        return {"provider": "brevo", "status": str(resp.status), "message_id": str(parsed.get("messageId"))}
+
+
 def _send_sms_via_msg91(to_phone: str, otp: str) -> Dict[str, str]:
     e164 = normalize_phone(to_phone)
     mobile_digits = e164.lstrip("+")
@@ -269,6 +301,8 @@ def _dispatch_single_channel(
             return _send_email_via_smtp(to_email, subject, plain, html_body)
         if settings.otp_delivery_mode == "resend":
             return _send_email_via_resend(to_email, subject, plain, html_body)
+        if settings.otp_delivery_mode == "brevo":
+            return _send_email_via_brevo(to_email, subject, plain, html_body)
         if settings.is_development or settings.app_env == "test":
             print(f"[DEV OTP EMAIL] to={to_email} purpose={purpose} otp={otp} (expires in {expire_minutes}m)")
             return {"provider": "console", "status": "dev_console"}

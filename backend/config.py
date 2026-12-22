@@ -92,6 +92,7 @@ class Settings:
     smtp_use_tls: bool
     smtp_use_ssl: bool
     resend_api_key: str
+    brevo_api_key: str
     sms_provider: str
     default_phone_country_code: str
     msg91_auth_key: str
@@ -141,6 +142,7 @@ def load_settings() -> Settings:
     smtp_use_tls = _get_bool("SMTP_USE_TLS", True)
     smtp_use_ssl = _get_bool("SMTP_USE_SSL", False)
     resend_api_key = os.getenv("RESEND_API_KEY", "").strip()
+    brevo_api_key = os.getenv("BREVO_API_KEY", "").strip()
 
     sms_provider = os.getenv("SMS_PROVIDER", "console").strip().lower()
     msg91_auth_key = os.getenv("MSG91_AUTH_KEY", "").strip()
@@ -173,10 +175,15 @@ def load_settings() -> Settings:
             {"RESEND_API_KEY": resend_api_key, "SMTP_FROM": smtp_from},
             "Resend Email OTP",
         )
+    elif otp_delivery_mode == "brevo":
+        _require_env_vars(
+            {"BREVO_API_KEY": brevo_api_key, "SMTP_FROM": smtp_from},
+            "Brevo Email OTP",
+        )
     elif otp_delivery_mode == "console":
         if is_prod:
             raise RuntimeError(
-                "OTP_DELIVERY_MODE=console is not allowed in production. Configure 'smtp' or 'resend'."
+                "OTP_DELIVERY_MODE=console is not allowed in production. Configure 'smtp', 'resend', or 'brevo'."
             )
     else:
         raise RuntimeError(f"Unsupported OTP_DELIVERY_MODE: {otp_delivery_mode}")
@@ -254,6 +261,7 @@ def load_settings() -> Settings:
         smtp_use_tls=smtp_use_tls,
         smtp_use_ssl=smtp_use_ssl,
         resend_api_key=resend_api_key,
+        brevo_api_key=brevo_api_key,
         sms_provider=sms_provider,
         default_phone_country_code=os.getenv("DEFAULT_PHONE_COUNTRY_CODE", "+91").strip(),
         msg91_auth_key=msg91_auth_key,
